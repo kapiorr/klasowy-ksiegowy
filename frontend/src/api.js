@@ -88,6 +88,7 @@ export const api = {
   importUczniowieCsv: (csv) => request('/ucznowie/import-csv', { method: 'POST', body: JSON.stringify({ csv }) }),
   updateUczen: (id, data) => request(`/ucznowie/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteUczen: (id) => request(`/ucznowie/${id}`, { method: 'DELETE' }),
+  anonimizujUczen: (id) => request(`/ucznowie/${id}/anonimizuj`, { method: 'POST' }),
 
   // Składki
   getSkladki: () => request('/skladki'),
@@ -165,6 +166,18 @@ export const downloadRaportPdf = async (uwzglednijNieaktywne = false) => {
   a.href = url;
   a.download = `raport-${new Date().toISOString().split('T')[0]}.pdf`;
   a.click();
+  URL.revokeObjectURL(url);
+};
+
+export const downloadUczenEksport = async (id) => {
+  const token = localStorage.getItem('token');
+  const res = await fetch(`/api/ucznowie/${id}/eksport`, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
+  if (res.status === 401) { handleUnauthorized(); return; }
+  if (!res.ok) throw new Error('Błąd eksportu');
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url;
+  a.download = `uczen-${new Date().toISOString().split('T')[0]}.json`; a.click();
   URL.revokeObjectURL(url);
 };
 

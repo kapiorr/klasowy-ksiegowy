@@ -4,6 +4,7 @@ import { validateBody } from '../validate.js';
 import db from '../db.js';
 import { requireAuth, requireKsiegowy, requireStepUp } from '../middleware/auth.js';
 import { log, getIP } from '../logger.js';
+import { decryptField } from '../fieldCrypto.js';
 
 const router = Router();
 
@@ -167,6 +168,82 @@ router.delete('/:id', requireKsiegowy, requireStepUp, async (req, res) => {
     await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'delete_uczen', zasob: req.originalUrl,
       szczegoly: du.rows[0] ? `${du.rows[0].nazwisko} ${du.rows[0].imie}` : '' });
     res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: 'Błąd serwera' });
+  }
+});
+
+// POST /ucznowie/:id/anonimizuj — RODO: usunięcie danych osobowych ucznia z zachowaniem
+// księgowości (wpłaty zostają, ale nie da się ich powiązać z osobą)
+// Kasuje też konta rodziców (rola 'podglad') powiązane z uczniem, a imię i nazwisko ucznia
+// w dzienniku zdarzeń zastępuje wpisem zanonimizowanym.
+router.post('/:id/anonimizuj', requireKsiegowy, requireStepUp, async (req, res) => {
+  const client = await db.connect();
+  try {
+    await client.query('BEGIN');
+    const du = await client.query('SELECT id, imie, nazwisko FROM ucznowie WHERE id=$1 FOR UPDATE', [req.params.id]);
+    const u = du.rows[0];
+    if (!u) { await client.query('ROLLBACK'); return res.status(404).json({ error: 'Nie znaleziono' }); }
+    if (u.nazwisko.startsWith('Zanonimizowany')) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Uczeń jest już zanonimizowany' });
+    }
+    const stareDane = `${u.nazwisko} ${u.imie}`;
+    const nowe = `Zanonimizowany #${u.id.slice(0, 8)}`;
+
+    // konta rodziców powiązane z uczniem (rola podgląd) — usuń; inne tylko odepnij
+    const konta = await client.query(
+      `DELETE FROM uzytkownicy WHERE uczen_id=$1 AND rola='podglad' RETURNING id`, [u.id]);
+    await client.query('UPDATE uzytkownicy SET uczen_id=NULL WHERE uczen_id=$1', [u.id]);
+
+    await client.query(
+      `UPDATE ucznowie SET imie='Uczeń', nazwisko=$2, aktywny=FALSE WHERE id=$1`, [u.id, nowe]);
+    // dziennik zdarzeń: podmień imię i nazwisko ucznia
+    const logi = await client.query(
+      `UPDATE logi SET szczegoly = replace(szczegoly, $1, $2) WHERE position($1 in szczegoly) > 0`,
+      [stareDane, nowe]);
+    await client.query('COMMIT');
+    // w logu nie zapisujemy już danych osobowych — tylko identyfikator
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'anonimizuj_uczen', zasob: req.originalUrl,
+      szczegoly: `${nowe} | usunięte konta: ${konta.rowCount} | poprawione wpisy logu: ${logi.rowCount}` });
+    res.json({ ok: true, usuniete_konta: konta.rowCount });
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
+    console.error(err);
+    res.status(500).json({ error: 'Błąd serwera' });
+  } finally {
+    client.release();
+  }
+});
+
+// GET /ucznowie/:id/eksport — RODO art. 15: kopia danych ucznia (JSON)
+router.get('/:id/eksport', requireKsiegowy, async (req, res) => {
+  try {
+    const du = await db.query('SELECT id, imie, nazwisko, aktywny, created_at FROM ucznowie WHERE id=$1', [req.params.id]);
+    const uczen = du.rows[0];
+    if (!uczen) return res.status(404).json({ error: 'Nie znaleziono' });
+    const wplaty = await db.query(
+      `SELECT w.kwota, w.data, w.notatka, s.nazwa AS skladka
+       FROM wplaty w JOIN skladki s ON s.id = w.skladka_id
+       WHERE w.uczen_id=$1 ORDER BY w.data`, [uczen.id]);
+    const konta = await db.query(
+      `SELECT login, imie, nazwisko, rola, email_enc, telefon_enc, created_at
+       FROM uzytkownicy WHERE uczen_id=$1`, [uczen.id]);
+    const out = {
+      wygenerowano: new Date().toISOString(),
+      uczen,
+      wplaty: wplaty.rows,
+      konta_rodzicow: konta.rows.map(k => ({
+        login: k.login, imie: k.imie, nazwisko: k.nazwisko, rola: k.rola,
+        email: decryptField(k.email_enc) || null, telefon: decryptField(k.telefon_enc) || null,
+        utworzono: k.created_at,
+      })),
+    };
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'eksport_uczen', zasob: req.originalUrl,
+      szczegoly: `${uczen.nazwisko} ${uczen.imie}` });
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="uczen-${uczen.id.slice(0, 8)}-${new Date().toISOString().split('T')[0]}.json"`);
+    res.send(JSON.stringify(out, null, 2));
   } catch (err) {
     res.status(500).json({ error: 'Błąd serwera' });
   }

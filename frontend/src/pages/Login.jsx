@@ -174,6 +174,9 @@ export default function Login() {
             </form>
           )}
         </div>
+        <p className="text-center mt-4 font-body text-xs text-sage-500">
+          <Link to="/prywatnosc" className="underline hover:text-sage-700">Informacja o przetwarzaniu danych (RODO)</Link>
+        </p>
       </div>
     </div>
   );

@@ -59,6 +59,9 @@ export default function Layout() {
         <NavLink to="/ustawienia" className={linkCls} onClick={close}>
           <span className="text-base">⚙</span>Ustawienia
         </NavLink>
+        <NavLink to="/prywatnosc" className={linkCls} onClick={close}>
+          <span className="text-base">🛈</span>Prywatność
+        </NavLink>
       </nav>
 
       <div className="px-3 py-4 border-t border-white/10">

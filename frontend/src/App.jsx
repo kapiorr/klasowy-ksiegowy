@@ -14,6 +14,7 @@ import Logi from './pages/Logi.jsx';
 import Statystyki from './pages/Statystyki.jsx';
 import Mailing from './pages/Mailing.jsx';
 import Zablokowany from './pages/Zablokowany.jsx';
+import Prywatnosc from './pages/Prywatnosc.jsx';
 import { DialogProvider } from './components/Dialog.jsx';
 import StepUpModal from './components/StepUpModal.jsx';
 
@@ -37,6 +38,7 @@ export default function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/reset-hasla" element={<ResetHasla />} />
           <Route path="/zablokowany" element={<Zablokowany />} />
+          <Route path="/prywatnosc" element={<Prywatnosc />} />
           <Route path="/" element={<Protected><Layout /></Protected>}>
             <Route index element={<Dashboard />} />
             <Route path="skladki" element={<Skladki />} />

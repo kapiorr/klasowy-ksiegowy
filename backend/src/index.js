@@ -7,7 +7,7 @@ import cookieParser from 'cookie-parser';
 import jwt from 'jsonwebtoken';
 import db from './db.js';
 import { hashHaslo } from './crypto.js';
-import { activityMiddleware, cleanOldLogs, getIP, log } from './logger.js';
+import { activityMiddleware, cleanOldLogs, getIP, getLogRetentionDays, log } from './logger.js';
 import { requireAuth } from './middleware/auth.js';
 import { startScheduler } from './scheduler.js';
 import authRouter from './routes/auth.js';
@@ -91,6 +91,9 @@ app.get('/api/info', (req, res) => {
   res.json({
     class_name: process.env.CLASS_NAME || null,
     school_name: process.env.SCHOOL_NAME || null,
+    privacy_controller: process.env.PRIVACY_CONTROLLER || null,
+    privacy_contact: process.env.PRIVACY_CONTACT || null,
+    log_retention_days: getLogRetentionDays(),
   });
 });
 

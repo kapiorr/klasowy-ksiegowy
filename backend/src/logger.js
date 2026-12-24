@@ -147,16 +147,30 @@ export function activityMiddleware(req, res, next) {
   next();
 }
 
-// Czyszczenie logów starszych niż 30 dni
+// Retencja logów (RODO: przechowuj nie dłużej niż potrzeba). Domyślnie 30 dni,
+// zmienne LOG_RETENTION_DAYS w .env (1–3650).
+export function getLogRetentionDays() {
+  const n = parseInt(process.env.LOG_RETENTION_DAYS, 10);
+  return Number.isFinite(n) && n >= 1 && n <= 3650 ? n : 30;
+}
+
+// Czyszczenie starych logów oraz wygasłych tokenów resetu hasła i starych wpisów HIBP
 export async function cleanOldLogs() {
+  const dni = getLogRetentionDays();
   try {
     const result = await db.query(
-      `DELETE FROM logi WHERE created_at < NOW() - INTERVAL '30 days'`
+      `DELETE FROM logi WHERE created_at < NOW() - ($1::int * INTERVAL '1 day')`, [dni]
     );
     if (result.rowCount > 0) {
-      console.log(`Usunieto ${result.rowCount} starych logow`);
+      console.log(`Usunieto ${result.rowCount} starych logow (retencja ${dni} dni)`);
     }
   } catch (err) {
     console.error('Blad czyszczenia logow:', err.message);
+  }
+  try {
+    await db.query(`DELETE FROM tokeny_reset WHERE wygasa_o < NOW() - INTERVAL '7 days'`);
+    await db.query(`DELETE FROM hibp_logi WHERE created_at < NOW() - INTERVAL '1 year'`);
+  } catch (err) {
+    console.error('Blad czyszczenia tokenow:', err.message);
   }
 }

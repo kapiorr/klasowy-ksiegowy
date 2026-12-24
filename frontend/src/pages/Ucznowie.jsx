@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef } from 'react';
-import { api, downloadUczniowieCsv } from '../api.js';
+import { api, downloadUczniowieCsv, downloadUczenEksport } from '../api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useDialog } from '../components/Dialog.jsx';
 
@@ -200,7 +200,7 @@ export default function Ucznowie() {
   const [editing, setEditing] = useState(null);
   const [importModal, setImportModal] = useState(false);
   const [wplatyUczen, setWplatyUczen] = useState(null);
-  const { confirm } = useDialog();
+  const { confirm, alert } = useDialog();
   const isKsiegowy = ['admin', 'ksiegowy'].includes(user?.rola);
   const showWplaty = ['admin', 'ksiegowy', 'podglad_pelny'].includes(user?.rola);
   const isPodglad = user?.rola === 'podglad';
@@ -227,6 +227,19 @@ export default function Ucznowie() {
     if (!await confirm(msg)) return;
     await api.toggleAktywnyUczen(uczen.id, !uczen.aktywny);
     load();
+  };
+
+  const handleAnonimizuj = async (u) => {
+    if (!await confirm(`Zanonimizować "${u.nazwisko} ${u.imie}"? Imię i nazwisko zostaną nieodwracalnie usunięte (także z dziennika zdarzeń), a konta rodziców powiązane z uczniem skasowane. Wpłaty zostają w księgowości bez danych osobowych.`)) return;
+    try {
+      const r = await api.anonimizujUczen(u.id);
+      load();
+      if (r?.usuniete_konta) await alert(`Gotowe. Usunięte konta rodziców: ${r.usuniete_konta}.`);
+    } catch (e) { await alert(e.message || 'Błąd anonimizacji', 'error'); }
+  };
+
+  const handleEksport = async (u) => {
+    try { await downloadUczenEksport(u.id); } catch (e) { await alert(e.message || 'Błąd eksportu', 'error'); }
   };
 
   const handleDelete = async (id) => {
@@ -300,6 +313,12 @@ export default function Ucznowie() {
                     className={`text-xs font-body underline py-1 ${u.aktywny ? 'text-amber-500 hover:text-amber-600' : 'text-sage-500 hover:text-sage-700'}`}>
                     {u.aktywny ? 'Dezaktywuj' : 'Przywróć'}
                   </button>
+                  <button onClick={() => handleEksport(u)}
+                    className="text-xs font-body text-sage-600 hover:text-sage-700 underline py-1">Eksport danych</button>
+                  {!u.nazwisko.startsWith('Zanonimizowany') && (
+                    <button onClick={() => handleAnonimizuj(u)}
+                      className="text-xs font-body text-amber-500 hover:text-amber-600 underline py-1">Anonimizuj</button>
+                  )}
                   <button onClick={() => handleDelete(u.id)}
                     className="text-xs font-body text-rose-400 hover:text-rose-500 underline py-1">Usuń</button>
                 </>)}
