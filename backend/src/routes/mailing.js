@@ -5,7 +5,7 @@ import { mailingLimiter } from '../limiters.js';
 import { sendNowaSkladka, sendZaleglosci, sendAdminAlert } from '../mailer.js';
 import { log, getIP } from '../logger.js';
 import { sendPushToUsers } from '../pushSender.js';
-import { sendSMSToUsers, sendSMSForced, smsApiEnabled } from '../smsSender.js';
+import { sendSMS, smsApiEnabled } from '../smsSender.js';
 import { decryptField } from '../fieldCrypto.js';
 
 const router = Router();
@@ -59,7 +59,7 @@ router.get('/skladka/:id/podglad', requireKsiegowy, async (req, res) => {
 
 // POST /mailing/skladka/:id — wyślij powiadomienie o składce
 router.post('/skladka/:id', requireKsiegowy, mailingLimiter, async (req, res) => {
-  const { kanaly = ['email'], email_ids, sms_ids } = req.body;
+  const { kanaly = ['email'], email_ids, sms_ids, wymus_sms = false } = req.body;
   try {
     const skladkaRes = await db.query('SELECT * FROM skladki WHERE id=$1', [req.params.id]);
     const s = skladkaRes.rows[0];
@@ -104,9 +104,10 @@ router.post('/skladka/:id', requireKsiegowy, mailingLimiter, async (req, res) =>
           );
           wyslano++;
         }
-        if (wyslijSms && r.telefon_enc) {
+        // Wyłączone SMS-y respektujemy, chyba że nadawca świadomie wymusił wysyłkę
+        if (wyslijSms && r.telefon_enc && (r.sms_powiadomienia || wymus_sms === true)) {
           const tresc = `Nowa skladka: ${s.nazwa}. Do zaplaty: ${parseFloat(pozostalo).toFixed(2)} zl.`;
-          try { await sendSMSForced(decryptField(r.telefon_enc), tresc); wyslano_sms++; }
+          try { await sendSMS(decryptField(r.telefon_enc), tresc); wyslano_sms++; }
           catch (e) { bledy.push(`SMS ${decryptField(r.telefon_enc)}: ${e.message}`); }
         }
       } catch (e) {
@@ -119,7 +120,7 @@ router.post('/skladka/:id', requireKsiegowy, mailingLimiter, async (req, res) =>
 
     // Wyślij push do subskrybentów
     const uzIds = result.rows.filter(r => parseFloat(s.kwota_na_osobe) - parseFloat(r.zaplacono) > 0).map(r => r.uzytkownik_id);
-    const pushResult = await sendPushToUsers(uzIds, `Nowa składka: ${s.nazwa}`, `Do zapłacenia: ${parseFloat(s.kwota_na_osobe).toFixed(2)} zł`, '/').catch(() => ({ wyslano: 0 }));
+    const pushResult = await sendPushToUsers(uzIds, `Nowa składka: ${s.nazwa}`, 'Sprawdź kwotę do zapłacenia w aplikacji', '/').catch(() => ({ wyslano: 0 }));
 
     // Alert admina przy dużej wysyłce (>10 odbiorców)
     if (wyslano + wyslano_sms > 10) {
@@ -182,7 +183,7 @@ router.get('/zaleglosci/podglad', requireKsiegowy, async (req, res) => {
 
 // POST /mailing/zaleglosci — wyślij przypomnienia o zaległościach
 router.post('/zaleglosci', requireKsiegowy, mailingLimiter, async (req, res) => {
-  const { uzytkownik_ids, kanaly = ['email'], email_ids, sms_ids } = req.body;
+  const { uzytkownik_ids, kanaly = ['email'], email_ids, sms_ids, wymus_sms = false } = req.body;
   try {
     // Pobierz szczegółowe zaległości per użytkownik
     const query = `
@@ -234,10 +235,10 @@ router.post('/zaleglosci', requireKsiegowy, mailingLimiter, async (req, res) => 
           await sendZaleglosci(u.email, u.uczenImie, u.zaleglosci);
           wyslano++;
         }
-        if (wyslijSms && u.telefon) {
+        if (wyslijSms && u.telefon && (u.sms_powiadomienia || wymus_sms === true)) {
           const suma = u.zaleglosci.reduce((s, z) => s + z.pozostalo, 0);
           const tresc = `Przypomnienie: zaleglosci ${u.uczenImie}: ${suma.toFixed(2)} zl. Sprawdz aplikacje Klasowy Ksiegowy.`;
-          try { await sendSMSForced(u.telefon, tresc); wyslano_sms++; }
+          try { await sendSMS(u.telefon, tresc); wyslano_sms++; }
           catch (e) { bledy.push(`SMS ${u.telefon}: ${e.message}`); }
         }
       } catch (e) {

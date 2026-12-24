@@ -12,7 +12,7 @@ export default function Login() {
   const navigate = useNavigate();
   const [form, setForm] = useState({ login: '', haslo: '', mfa_kod: '', nowe_haslo: '', nowe_haslo2: '' });
   const [step, setStep] = useState('haslo'); // haslo | mfa | zmiana_hasla
-  const [userId, setUserId] = useState(null);
+  const [zmianaToken, setZmianaToken] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
@@ -34,7 +34,7 @@ export default function Login() {
         setStep('mfa'); setLoading(false); return;
       }
       if (data?.password_change_required) {
-        setUserId(data.user_id);
+        setZmianaToken(data.zmiana_token);
         setStep('zmiana_hasla'); setLoading(false); return;
       }
 
@@ -54,14 +54,19 @@ export default function Login() {
   const submitZmianaHasla = async (e) => {
     e.preventDefault();
     if (form.nowe_haslo !== form.nowe_haslo2) { setError('Hasła nie są identyczne'); return; }
-    if (form.nowe_haslo.length < 8) { setError('Hasło min. 8 znaków'); return; }
+    if (form.nowe_haslo.length < 12) { setError('Hasło min. 12 znaków'); return; }
     setError(''); setLoading(true);
     try {
-      await api.wymuszonaZmianaHasla(form.nowe_haslo);
+      await api.wymuszonaZmianaHasla(form.nowe_haslo, zmianaToken);
       // Po zmianie hasła — zaloguj normalnie
       const data = await api.login({ login: form.login, haslo: form.nowe_haslo });
+      if (data?.mfa_required) { // kod MFA jest jednorazowy — poproś o kolejny
+        setForm(f => ({ ...f, haslo: f.nowe_haslo, mfa_kod: '' }));
+        setStep('mfa');
+        return;
+      }
       await login(data);
-      navigate('/');
+      navigate(data.user?.mfaSetupRequired ? '/ustawienia' : '/');
     } catch (err) {
       setError(err.message);
     } finally {
@@ -127,9 +132,9 @@ export default function Login() {
             <form onSubmit={submitLogin} className="space-y-5">
               <div>
                 <label className="block font-body text-sm font-500 text-ink mb-1.5">Kod MFA (6 cyfr)</label>
-                <input type="text" inputMode="numeric" maxLength={6}
+                <input type="text" autoComplete="one-time-code" maxLength={8}
                   value={form.mfa_kod}
-                  onChange={e => setForm(f => ({ ...f, mfa_kod: e.target.value.replace(/\D/g, '') }))}
+                  onChange={e => setForm(f => ({ ...f, mfa_kod: e.target.value.replace(/[^0-9a-f]/gi, '').toUpperCase() }))}
                   className="w-full border border-sage-200 rounded-xl px-4 py-3 font-mono text-ink text-center text-xl tracking-widest focus:outline-none focus:border-sage-600"
                   placeholder="000000" autoFocus required />
                 <p className="font-body text-xs text-sage-400 mt-2 text-center">Możesz też użyć kodu zapasowego</p>
@@ -157,7 +162,7 @@ export default function Login() {
                 <input type="password" value={form.nowe_haslo}
                   onChange={e => setForm(f => ({ ...f, nowe_haslo: e.target.value }))}
                   className="w-full border border-sage-200 rounded-xl px-4 py-3 font-body text-ink focus:outline-none focus:border-sage-600"
-                  placeholder="min. 8 znaków" minLength={8} required />
+                  placeholder="min. 12 znaków" minLength={12} required />
               </div>
               <div>
                 <label className="block font-body text-sm font-500 text-ink mb-1.5">Powtórz hasło</label>

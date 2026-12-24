@@ -24,6 +24,8 @@ export default function Captcha({ onChange }) {
   }, []);
 
   useEffect(() => { refresh(); }, [refresh]);
+  // Zwolnij poprzedni obrazek przy odświeżeniu i odmontowaniu
+  useEffect(() => () => { if (imgSrc) URL.revokeObjectURL(imgSrc); }, [imgSrc]);
 
   const handleChange = (e) => {
     const v = e.target.value;

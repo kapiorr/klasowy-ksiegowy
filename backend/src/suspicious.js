@@ -93,7 +93,8 @@ export function suspiciousTracker(req, res, next) {
   res.on('finish', () => {
     try {
       const path = (req.originalUrl || '').split('?')[0];
-      if (!countable(res.statusCode, path)) return;
+      // Odmowy będące częścią normalnego przepływu (step-up, brak MFA) to nie skanowanie
+      if (res.locals.oczekiwanaOdmowa || !countable(res.statusCode, path)) return;
       const ip = getIP(req);
       if (!canAutoBlock(ip)) return;
 

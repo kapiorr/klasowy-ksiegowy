@@ -76,11 +76,8 @@ router.get('/pdf', requireKsiegowy, async (req, res) => {
 
     const W = doc.page.width - 80;
     const GREEN = '#2d7d2d';
-    const GREEN_BG = '#e8f5e8';
     const ORANGE = '#c05a00';
-    const ORANGE_BG = '#fff3e0';
     const RED = '#c53030';
-    const RED_BG = '#fff0f0';
     const DARK = '#0f1117';
     const GRAY = '#666666';
     const LIGHT = '#f5f3ee';
@@ -97,11 +94,6 @@ router.get('/pdf', requireKsiegowy, async (req, res) => {
       oplacone: GREEN,
       czesciowe: ORANGE,
       nieoplacone: RED,
-    }[status]);
-    const statusBg = (status) => ({
-      oplacone: GREEN_BG,
-      czesciowe: ORANGE_BG,
-      nieoplacone: RED_BG,
     }[status]);
     const statusLabel = (status) => ({
       oplacone: 'Oplacono',
@@ -336,9 +328,9 @@ router.get('/skladka/:id', requireKsiegowy, async (req, res) => {
     const ogolne = wplatyOgolneRes.rows;
     const wyplaty = wyplatyRes.rows;
 
-    const GREEN = '#2d7d2d', GREEN_BG = '#e8f5e8';
-    const ORANGE = '#c05a00', ORANGE_BG = '#fff3e0';
-    const RED = '#c53030', RED_BG = '#fff0f0';
+    const GREEN = '#2d7d2d';
+    const ORANGE = '#c05a00';
+    const RED = '#c53030';
     const DARK = '#0f1117', GRAY = '#666666', LIGHT = '#f5f3ee';
     const PLN = (n) => `${parseFloat(n || 0).toFixed(2)} zl`;
     const DATE = (d) => d ? new Date(d).toLocaleDateString('pl-PL') : '';

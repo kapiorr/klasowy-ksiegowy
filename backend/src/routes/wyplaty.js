@@ -3,7 +3,7 @@ import { validateBody } from '../validate.js';
 import sharp from 'sharp';
 import { validateFile } from '../filecheck.js';
 import db from '../db.js';
-import { requireAuth, requireKsiegowy, requireKsiegowyOrPelny } from '../middleware/auth.js';
+import { requireAuth, requireKsiegowy } from '../middleware/auth.js';
 import { log, getIP } from '../logger.js';
 
 const router = Router();
@@ -45,41 +45,50 @@ router.get('/', requireAuth, async (req, res) => {
   }
 });
 
-// GET /wyplaty/moje — wszystkie wpłaty zalogowanego użytkownika ze wszystkich składek
-router.get('/moje', requireAuth, async (req, res) => {
-  try {
-    const uczen_id = req.user.uczen_id;
-    if (!uczen_id) return res.json([]);
-    const result = await db.query(`
-      SELECT w.id, w.kwota, w.data, w.created_at,
-        s.nazwa AS skladka_nazwa, s.status AS skladka_status
-      FROM wplaty w
-      JOIN skladki s ON s.id = w.skladka_id
-      WHERE w.uczen_id = $1
-      ORDER BY w.data DESC, w.created_at DESC
-    `, [uczen_id]);
-    res.json(result.rows);
-  } catch (err) {
-    res.status(500).json({ error: 'Błąd serwera' });
-  }
-});
+// Sprawdza i przygotowuje załączniki PRZED jakimkolwiek zapisem do bazy.
+// Zwraca { gotowe } albo { blad } z komunikatem dla użytkownika.
+async function przygotujZalaczniki(zalaczniki) {
+  if (!Array.isArray(zalaczniki)) return { blad: 'Nieprawidłowy format załączników' };
+  const sprawdzone = zalaczniki.map(z => ({
+    z, check: typeof z?.dane === 'string' && z.dane ? validateFile(z.dane, z.typ, z.nazwa) : { ok: false },
+  }));
+  const odrzucone = sprawdzone.filter(s => !s.check.ok).map(s => s.z?.nazwa || 'bez nazwy');
+  if (odrzucone.length > 0) return { blad: `Niedozwolone lub za duże pliki: ${odrzucone.join(', ')}` };
 
-// GET /wyplaty/uczen/:id — wszystkie wpłaty ucznia ze wszystkich składek
-router.get('/uczen/:id', requireKsiegowyOrPelny, async (req, res) => {
-  try {
-    const result = await db.query(`
-      SELECT w.id, w.kwota, w.data, w.created_at,
-        s.nazwa AS skladka_nazwa, s.status AS skladka_status
-      FROM wplaty w
-      JOIN skladki s ON s.id = w.skladka_id
-      WHERE w.uczen_id = $1
-      ORDER BY w.data DESC, w.created_at DESC
-    `, [req.params.id]);
-    res.json(result.rows);
-  } catch (err) {
-    res.status(500).json({ error: 'Błąd serwera' });
+  const gotowe = [];
+  for (const { z, check } of sprawdzone) {
+    const { dane, typ } = await kompresujObrazek(Buffer.from(z.dane, 'base64'), check.detectedMime);
+    gotowe.push({ nazwa: z.nazwa.slice(0, 500), typ, dane });
   }
-});
+  return { gotowe };
+}
+
+async function zapiszZalaczniki(client, wyplataId, zalaczniki) {
+  for (const z of zalaczniki) {
+    await client.query(
+      'INSERT INTO wyplaty_zalaczniki (wyplata_id, nazwa, typ, dane) VALUES ($1,$2,$3,$4)',
+      [wyplataId, z.nazwa, z.typ, z.dane]
+    );
+  }
+}
+
+// Nagłówki HTTP nie przyjmują polskich znaków — pełna nazwa idzie w filename* (RFC 5987)
+function contentDisposition(nazwa) {
+  const ascii = nazwa.replace(/[^\x20-\x7e]|["\\]/g, '_');
+  const utf8 = encodeURIComponent(nazwa.toWellFormed()).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+  return `inline; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+}
+
+// Middleware: zmiany tylko, gdy składka wypłaty (:id) jest aktywna
+async function tylkoAktywna(req, res, next) {
+  const r = await db.query(
+    'SELECT s.status FROM wyplaty w JOIN skladki s ON s.id = w.skladka_id WHERE w.id=$1', [req.params.id]);
+  if (!r.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
+  if (r.rows[0].status !== 'aktywna') {
+    return res.status(400).json({ error: 'Składka nie jest aktywna — zmiany są zablokowane' });
+  }
+  next();
+}
 
 // POST /wyplaty
 router.post('/', requireKsiegowy, validateBody({
@@ -88,16 +97,18 @@ router.post('/', requireKsiegowy, validateBody({
   opis: { type: 'string', required: true, max: 500 },
 }), async (req, res) => {
   const { skladka_id, kwota, opis, data, zalaczniki = [] } = req.body;
-  if (!skladka_id || !kwota || !opis) {
-    return res.status(400).json({ error: 'Brakuje wymaganych pól' });
-  }
+  const client = await db.connect();
   try {
     const s = await db.query('SELECT status FROM skladki WHERE id=$1', [skladka_id]);
     if (s.rows[0]?.status !== 'aktywna') {
       return res.status(400).json({ error: 'Nie można dodać wypłaty do nieaktywnej składki' });
     }
 
-    const result = await db.query(
+    const { gotowe, blad } = await przygotujZalaczniki(zalaczniki);
+    if (blad) return res.status(400).json({ error: blad });
+
+    await client.query('BEGIN');
+    const result = await client.query(
       `INSERT INTO wyplaty (skladka_id, kwota, opis, data)
        VALUES ($1,$2,$3,$4)
        RETURNING id, skladka_id, kwota, opis, data, created_at`,
@@ -105,49 +116,37 @@ router.post('/', requireKsiegowy, validateBody({
     );
     const wyplata = result.rows[0];
 
-    // Waliduj wszystkie załączniki przed zapisem
-    const odrzucone = zalaczniki.filter(z => !validateFile(z.dane, z.typ, z.nazwa).ok).map(z => z.nazwa);
-    if (odrzucone.length > 0) {
-      return res.status(400).json({ error: `Niedozwolone typy plików: ${odrzucone.join(', ')}` });
-    }
-    // Zapisz załączniki
-    const nazwyZalacznikow = [];
-    for (const z of zalaczniki) {
-      const check = validateFile(z.dane, z.typ, z.nazwa);
-      if (!check.ok) continue;
-      const mime = check.detectedMime || z.typ;
-      const { dane, typ: finalTyp } = await kompresujObrazek(Buffer.from(z.dane, 'base64'), mime);
-      await db.query(
-        'INSERT INTO wyplaty_zalaczniki (wyplata_id, nazwa, typ, dane) VALUES ($1,$2,$3,$4)',
-        [wyplata.id, z.nazwa, finalTyp, dane]
-      );
-      nazwyZalacznikow.push(z.nazwa);
-    }
+    await zapiszZalaczniki(client, wyplata.id, gotowe);
+    await client.query('COMMIT');
+    const nazwyZalacznikow = gotowe.map(z => z.nazwa);
 
     await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'add_wyplata', zasob: req.originalUrl,
       szczegoly: `${opis} | ${parseFloat(kwota).toFixed(2)} zł${nazwyZalacznikow.length ? ' | 📎 ' + nazwyZalacznikow.join(', ') : ''}` });
-    res.status(201).json({ ...wyplata, zalaczniki: nazwyZalacznikow.map((n, i) => ({ nazwa: n })) });
+    res.status(201).json({ ...wyplata, zalaczniki: nazwyZalacznikow.map(n => ({ nazwa: n })) });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error(err);
     res.status(500).json({ error: 'Błąd serwera' });
+  } finally {
+    client.release();
   }
 });
 
 // GET /wyplaty/:id/zalacznik/:zid
 router.get('/:id/zalacznik/:zid', requireAuth, async (req, res) => {
   try {
-    const { rola, id: userId, uczen_id } = req.user;
-    const isKsiegowy = ['admin', 'ksiegowy'].includes(rola);
+    const { rola, uczen_id } = req.user;
+    const widziWszystko = ['admin', 'ksiegowy', 'podglad_pelny'].includes(rola);
 
     let result;
-    if (isKsiegowy) {
-      // Admin/Ksiegowy — dostęp do wszystkich załączników
+    if (widziWszystko) {
+      // Admin/Ksiegowy/PodgladPelny — dostęp do wszystkich załączników
       result = await db.query(
         'SELECT z.nazwa, z.dane, z.typ FROM wyplaty_zalaczniki z WHERE z.id=$1 AND z.wyplata_id=$2',
         [req.params.zid, req.params.id]
       );
     } else {
-      // Podglad/PodgladPelny — tylko składki do których przypisany uczeń należy
+      // Podglad — tylko składki do których przypisany uczeń należy
       if (!uczen_id) return res.status(403).json({ error: 'Brak uprawnień' });
       result = await db.query(
         `SELECT z.nazwa, z.dane, z.typ
@@ -162,7 +161,7 @@ router.get('/:id/zalacznik/:zid', requireAuth, async (req, res) => {
     const row = result.rows[0];
     if (!row) return res.status(404).json({ error: 'Brak załącznika' });
     res.setHeader('Content-Type', row.typ || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `inline; filename="${row.nazwa}"`);
+    res.setHeader('Content-Disposition', contentDisposition(row.nazwa));
     res.send(row.dane);
   } catch (err) {
     res.status(500).json({ error: 'Błąd serwera' });
@@ -170,7 +169,7 @@ router.get('/:id/zalacznik/:zid', requireAuth, async (req, res) => {
 });
 
 // DELETE /wyplaty/:id/zalacznik/:zid
-router.delete('/:id/zalacznik/:zid', requireKsiegowy, async (req, res) => {
+router.delete('/:id/zalacznik/:zid', requireKsiegowy, tylkoAktywna, async (req, res) => {
   try {
     await db.query('DELETE FROM wyplaty_zalaczniki WHERE id=$1 AND wyplata_id=$2',
       [req.params.zid, req.params.id]);
@@ -181,39 +180,34 @@ router.delete('/:id/zalacznik/:zid', requireKsiegowy, async (req, res) => {
 });
 
 // PUT /wyplaty/:id — edycja wypłaty
-router.put('/:id', requireKsiegowy, async (req, res) => {
+router.put('/:id', requireKsiegowy, validateBody({
+  kwota: { type: 'number', required: true, min: 0.01, max: 99999 },
+  opis: { type: 'string', required: true, max: 500 },
+  data: { type: 'string', max: 40 },
+}), tylkoAktywna, async (req, res) => {
   const { kwota, opis, data, zalaczniki = [] } = req.body;
-  if (!kwota || !opis) return res.status(400).json({ error: 'Brakuje wymaganych pól' });
+  const client = await db.connect();
   try {
+    const { gotowe, blad } = await przygotujZalaczniki(zalaczniki);
+    if (blad) return res.status(400).json({ error: blad });
+
     const stara = await db.query('SELECT kwota, opis, data FROM wyplaty WHERE id=$1', [req.params.id]);
     const stareRow = stara.rows[0];
 
-    const result = await db.query(
-      `UPDATE wyplaty SET kwota=$1, opis=$2, data=$3
+    await client.query('BEGIN');
+    const result = await client.query(
+      `UPDATE wyplaty SET kwota=$1, opis=$2, data=COALESCE($3, data)
        WHERE id=$4
        RETURNING id, skladka_id, kwota, opis, data, created_at`,
-      [kwota, opis.trim(), data, req.params.id]
+      [kwota, opis.trim(), data || null, req.params.id]
     );
-    if (!result.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
-
-    // Waliduj nowe załączniki przed zapisem
-    const odrzuconeEdit = zalaczniki.filter(z => !validateFile(z.dane, z.typ, z.nazwa).ok).map(z => z.nazwa);
-    if (odrzuconeEdit.length > 0) {
-      return res.status(400).json({ error: `Niedozwolone typy plików: ${odrzuconeEdit.join(', ')}` });
+    if (!result.rows[0]) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Nie znaleziono' });
     }
-    // Zapisz nowe załączniki
-    const nazwyNowych = [];
-    for (const z of zalaczniki) {
-      const check = validateFile(z.dane, z.typ, z.nazwa);
-      if (!check.ok) continue;
-      const mime = check.detectedMime || z.typ;
-      const { dane, typ: finalTyp } = await kompresujObrazek(Buffer.from(z.dane, 'base64'), mime);
-      await db.query(
-        'INSERT INTO wyplaty_zalaczniki (wyplata_id, nazwa, typ, dane) VALUES ($1,$2,$3,$4)',
-        [req.params.id, z.nazwa, finalTyp, dane]
-      );
-      nazwyNowych.push(z.nazwa);
-    }
+    await zapiszZalaczniki(client, req.params.id, gotowe);
+    await client.query('COMMIT');
+    const nazwyNowych = gotowe.map(z => z.nazwa);
 
     const zmiany = [];
     if (stareRow) {
@@ -222,7 +216,7 @@ router.put('/:id', requireKsiegowy, async (req, res) => {
       if (stareRow.opis !== opis.trim())
         zmiany.push(`opis: "${stareRow.opis}" → "${opis.trim()}"`);
       const staraData = stareRow.data ? new Date(stareRow.data).toLocaleDateString('pl-PL') : '?';
-      const nowaData = data ? new Date(data).toLocaleDateString('pl-PL') : '?';
+      const nowaData = data ? new Date(data).toLocaleDateString('pl-PL') : staraData;
       if (staraData !== nowaData) zmiany.push(`data: ${staraData} → ${nowaData}`);
       if (nazwyNowych.length) zmiany.push(`dodano pliki: ${nazwyNowych.join(', ')}`);
     }
@@ -233,13 +227,16 @@ router.put('/:id', requireKsiegowy, async (req, res) => {
     const zals = await db.query('SELECT id, nazwa, typ, octet_length(dane) AS rozmiar FROM wyplaty_zalaczniki WHERE wyplata_id=$1', [req.params.id]);
     res.json({ ...result.rows[0], zalaczniki: zals.rows });
   } catch (err) {
+    await client.query('ROLLBACK').catch(() => {});
     console.error(err);
     res.status(500).json({ error: 'Błąd serwera' });
+  } finally {
+    client.release();
   }
 });
 
 // DELETE /wyplaty/:id
-router.delete('/:id', requireKsiegowy, async (req, res) => {
+router.delete('/:id', requireKsiegowy, tylkoAktywna, async (req, res) => {
   try {
     const delW = await db.query('SELECT opis, kwota FROM wyplaty WHERE id=$1', [req.params.id]);
     await db.query('DELETE FROM wyplaty WHERE id=$1', [req.params.id]);

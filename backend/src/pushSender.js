@@ -1,6 +1,23 @@
 import * as webpush from 'web-push';
 import db from './db.js';
 
+// Endpoint podaje klient, a żądanie wysyła serwer — bez listy dozwolonych hostów
+// byłby to SSRF. Serwery push: Chrome/Edge/Samsung, Firefox, Windows, Safari.
+const HOSTY_PUSH = [
+  'fcm.googleapis.com', 'android.googleapis.com', 'push.services.mozilla.com',
+  'notify.windows.com', 'push.apple.com',
+];
+
+export function dozwolonyEndpoint(endpoint) {
+  try {
+    const u = new URL(endpoint);
+    return u.protocol === 'https:' && !u.port && !u.username
+      && HOSTY_PUSH.some(h => u.hostname === h || u.hostname.endsWith('.' + h));
+  } catch {
+    return false;
+  }
+}
+
 function initWebPush() {
   const pub = process.env.VAPID_PUBLIC_KEY;
   const priv = process.env.VAPID_PRIVATE_KEY;
@@ -25,6 +42,7 @@ export async function sendPushToUsers(uzytkownikIds, title, body, url = '/') {
   const bledy = [];
 
   for (const row of result.rows) {
+    if (!dozwolonyEndpoint(row.subscription?.endpoint)) continue;
     try {
       await webpush.sendNotification(row.subscription, JSON.stringify({ title, body, url }));
       wyslano++;

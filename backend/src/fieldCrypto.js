@@ -4,6 +4,10 @@ const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12;
 const TAG_LENGTH = 16;
 const KEY_LENGTH = 32;
+// Bez DATA_ENCRYPTION_KEY wartości są zapisywane jawnie z tym prefiksem (dwukropek nie
+// występuje w base64, więc nie pomyli się z szyfrogramem). Po ustawieniu klucza
+// doszyfrowuje je migracja przy starcie.
+const PLAIN_PREFIX = 'plain:';
 
 function getKey() {
   const raw = process.env.DATA_ENCRYPTION_KEY;
@@ -17,7 +21,7 @@ function getKey() {
 export function encryptField(plaintext) {
   if (plaintext === null || plaintext === undefined || plaintext === '') return null;
   const key = getKey();
-  if (!key) return null; // brak klucza — nie szyfruj
+  if (!key) return PLAIN_PREFIX + String(plaintext); // brak klucza — jawnie, z prefiksem
   const iv = crypto.randomBytes(IV_LENGTH);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv);
   const encrypted = Buffer.concat([cipher.update(String(plaintext), 'utf8'), cipher.final()]);
@@ -28,6 +32,7 @@ export function encryptField(plaintext) {
 // Deszyfruj pole — zwraca string lub null
 export function decryptField(ciphertext) {
   if (!ciphertext) return null;
+  if (ciphertext.startsWith(PLAIN_PREFIX)) return ciphertext.slice(PLAIN_PREFIX.length);
   const key = getKey();
   if (!key) return null;
   try {
@@ -46,12 +51,7 @@ export function decryptField(ciphertext) {
 // HMAC dla wyszukiwania — deterministyczny, nie ujawnia wartości
 export function hmacField(plaintext) {
   if (plaintext === null || plaintext === undefined || plaintext === '') return null;
-  const key = getKey();
-  if (!key) return null; // brak klucza — brak HMAC
+  // Bez klucza to zwykły skrót — email i tak jest wtedy zapisany jawnie obok
+  const key = getKey() ?? '';
   return crypto.createHmac('sha256', key).update(String(plaintext).toLowerCase().trim()).digest('hex');
-}
-
-// Generuj nowy klucz (do użycia przy konfiguracji)
-export function generateKey() {
-  return crypto.randomBytes(KEY_LENGTH).toString('hex');
 }

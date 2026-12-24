@@ -1,5 +1,5 @@
 import DateInput from '../components/DateInput.jsx';
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState } from 'react';
 import { api, blokujIP, blokadaPermanentna } from '../api.js';
 
 const AKCJE_LABELS = {
@@ -16,9 +16,6 @@ const AKCJE_LABELS = {
   add_wplata: '+ Wpłata',
   edit_wplata: '✎ Edycja wpłaty',
   delete_wplata: '✕ Usunięcie wpłaty',
-  add_wplata: '+ Wpłata',
-  edit_wplata: '✎ Edycja wpłaty',
-  delete_wplata: '✕ Usunięcie wpłaty',
   add_wyplata: '+ Wypłata',
   edit_wyplata: '✎ Edycja wypłaty',
   delete_wyplata: '✕ Usunięcie wypłaty',
@@ -27,18 +24,8 @@ const AKCJE_LABELS = {
   uczen_aktywowany: '✓ Uczeń aktywowany',
   uczen_dezaktywowany: '⊘ Uczeń dezaktywowany',
   delete_uczen: '✕ Usunięcie ucznia',
-  delete_wyplata: '✕ Usunięcie wypłaty',
   add_uczen: '+ Nowy uczeń',
   edit_uczen: '✎ Edycja ucznia',
-  add_skladka: '+ Nowa składka',
-  edit_skladka: '✎ Edycja składki',
-  delete_skladka: '✕ Usunięcie składki',
-  add_uzytkownik: '+ Nowy użytkownik',
-  edit_uzytkownik: '✎ Edycja użytkownika',
-  delete_uzytkownik: '✕ Usunięcie użytkownika',
-  mailing_skladka: '✉ Mailing — składka',
-  mailing_zaleglosci: '✉ Mailing — zaległości',
-  delete_uczen: '✕ Usunięcie ucznia',
   add_uzytkownik: '+ Nowy użytkownik',
   edit_uzytkownik: '✎ Edycja użytkownika',
   delete_uzytkownik: '✕ Usunięcie użytkownika',
@@ -61,6 +48,9 @@ const AKCJE_LABELS = {
   blokada_ip: '🚫 Ręczna blokada IP',
   odblokowanie: '✓ Odblokowanie',
   reset_hasla_wyslano: '✉ Reset hasła — wysłano',
+  anonimizuj_uczen: '🕶 Anonimizacja ucznia',
+  eksport_uczen: '⬇ Eksport danych ucznia',
+  push_test: '🔔 Test push',
 };
 
 const AKCJE_COLORS = {

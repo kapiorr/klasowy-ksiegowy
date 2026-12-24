@@ -6,11 +6,14 @@ import jwt from 'jsonwebtoken';
 import { generateSecret, generateURI } from 'otplib';
 import qrcode from 'qrcode';
 import db from '../db.js';
-import { hashHaslo, verifyHaslo, generateResetToken, hashResetToken, verifyTotpCode } from '../crypto.js';
+import {
+  hashHaslo, verifyHaslo, generateResetToken, hashResetToken, verifyTotpCode,
+  encryptMfaSecret, decryptMfaSecret, hashBackupCode, verifyBackupCode,
+} from '../crypto.js';
 import { walidujHasloHIBP, sprawdzHIBP } from '../hibp.js';
-import { hmacField, decryptField, encryptField } from '../fieldCrypto.js';
+import { hmacField } from '../fieldCrypto.js';
 import { walidujSilnoscHasla, PASSWORD_REQUIREMENTS_TEXT } from '../passwordPolicy.js';
-import { requireCaptcha } from '../captcha.js';
+import { verifyCaptcha } from '../captcha.js';
 import { sendResetEmail } from '../mailer.js';
 import { requireAuth, STEP_UP_MINUTES } from '../middleware/auth.js';
 import { resetLimiter } from '../limiters.js';
@@ -28,9 +31,71 @@ function jwtExpiry(req) {
   return isMobile(req) ? '30d' : '1h';
 }
 
+function wystawSesje(req, res, user, mfaSetupRequired = false) {
+  const expiry = jwtExpiry(req);
+  const token = jwt.sign(
+    { id: user.id, login: user.login, rola: user.rola, uczen_id: user.uczen_id, mfaSetupRequired },
+    process.env.JWT_SECRET,
+    { expiresIn: expiry, jwtid: crypto.randomUUID() }
+  );
+  res.cookie('token', token, {
+    httpOnly: true,      // niedostępny przez JavaScript
+    secure: true,        // tylko HTTPS
+    sameSite: 'strict',  // CSRF protection
+    maxAge: expiry === '30d' ? 30 * 24 * 60 * 60 * 1000 : 60 * 60 * 1000,
+    path: '/',
+  });
+  return token;
+}
+
+// Kolejkuje próby uwierzytelnienia jednego konta — równoległe żądania nie ominą progu blokady
+const kolejki = new Map();
+async function poKolei(klucz, fn) {
+  const poprzednia = kolejki.get(klucz) ?? Promise.resolve();
+  const biezaca = poprzednia.then(fn, fn);
+  const ogon = biezaca.catch(() => {});
+  kolejki.set(klucz, ogon);
+  try {
+    return await biezaca;
+  } finally {
+    if (kolejki.get(klucz) === ogon) kolejki.delete(klucz);
+  }
+}
+
+// Nieudana próba: log + ewentualna blokada + alert
+async function nieudanaProba({ user = null, klucz, ip, szczegoly }) {
+  await log({ uzytkownik_id: user?.id, login_proba: klucz, ip, akcja: 'login_fail', sukces: false, szczegoly });
+  const nowe = await checkFailedLogins(klucz, ip);
+  if (nowe.length > 0) await sendAdminAlert(klucz, ip, nowe, 'login_blocked');
+}
+
+// Kod TOTP albo jednorazowy kod zapasowy (zużywany atomowo)
+async function sprawdzKodMfa(user, kod) {
+  const tekst = String(kod).trim();
+  if (verifyTotpCode(decryptMfaSecret(user.mfa_secret), tekst)) return true;
+  for (const hash of user.mfa_backup_codes || []) {
+    if (await verifyBackupCode(tekst.toUpperCase(), hash)) {
+      const r = await db.query(
+        `UPDATE uzytkownicy SET mfa_backup_codes = array_remove(mfa_backup_codes, $1)
+         WHERE id=$2 AND $1 = ANY(mfa_backup_codes)`,
+        [hash, user.id]
+      );
+      return r.rowCount > 0;
+    }
+  }
+  return false;
+}
+
+// Hash do porównania, gdy konto nie istnieje — wyrównuje czas odpowiedzi
+let pustyHash = null;
+async function udawajWeryfikacje(haslo) {
+  pustyHash ??= hashHaslo(crypto.randomBytes(16).toString('hex'));
+  await verifyHaslo(haslo, await pustyHash);
+}
+
 // ── Ponowne potwierdzenie tożsamości (step-up) ────────────────────────────────
 // Zwraca { mfa_required: true }, gdy konto ma MFA, a kod nie został podany.
-router.post('/potwierdz', requireAuth, async (req, res) => {
+router.post('/potwierdz', requireAuth, (req, res) => poKolei(req.user.login, async () => {
   const { haslo, mfa_kod } = req.body || {};
   const ip = getIP(req);
   try {
@@ -47,35 +112,17 @@ router.post('/potwierdz', requireAuth, async (req, res) => {
     }
 
     // Błędy liczą się jak nieudane logowania (te same progi i blokady)
-    const fail = async (szczegoly) => {
-      await log({ uzytkownik_id: user.id, login_proba: user.login, ip, akcja: 'login_fail', sukces: false, szczegoly });
-      const nowe = await checkFailedLogins(user.login, ip);
-      if (nowe.length > 0) await sendAdminAlert(user.login, ip, nowe, 'login_blocked');
-    };
+    const fail = (szczegoly) => nieudanaProba({ user, klucz: user.login, ip, szczegoly });
 
-    const valid = await verifyHaslo(haslo, user.haslo_hash);
-    if (!valid) {
+    if (!await verifyHaslo(haslo, user.haslo_hash)) {
       await fail('Złe hasło (potwierdzenie tożsamości)');
       return res.status(400).json({ error: 'Nieprawidłowe hasło' });
     }
-
     if (user.mfa_enabled) {
       if (!mfa_kod) return res.status(200).json({ mfa_required: true });
-      const { decryptMfaSecret, verifyBackupCode } = await import('../crypto.js');
-      const secret = decryptMfaSecret(user.mfa_secret);
-      let ok = verifyTotpCode(secret, mfa_kod);
-      if (!ok) {
-        const codes = user.mfa_backup_codes || [];
-        let usedIdx = -1;
-        for (let i = 0; i < codes.length; i++) {
-          if (await verifyBackupCode(String(mfa_kod), codes[i])) { usedIdx = i; break; }
-        }
-        if (usedIdx === -1) {
-          await fail('Zły kod MFA (potwierdzenie tożsamości)');
-          return res.status(400).json({ error: 'Nieprawidłowy kod MFA', mfa_required: true });
-        }
-        const newCodes = codes.filter((_, i) => i !== usedIdx);
-        await db.query('UPDATE uzytkownicy SET mfa_backup_codes=$1 WHERE id=$2', [newCodes, user.id]);
+      if (!await sprawdzKodMfa(user, mfa_kod)) {
+        await fail('Zły kod MFA (potwierdzenie tożsamości)');
+        return res.status(400).json({ error: 'Nieprawidłowy kod MFA', mfa_required: true });
       }
     }
 
@@ -91,39 +138,42 @@ router.post('/potwierdz', requireAuth, async (req, res) => {
     console.error(err);
     res.status(500).json({ error: 'Błąd serwera' });
   }
-});
+}));
 
 // ── Logowanie ─────────────────────────────────────────────────────────────────
 router.post('/login', async (req, res) => {
-  const { login, haslo, mfa_kod } = req.body;
-  if (!login || !haslo) return res.status(400).json({ error: 'Login i hasło są wymagane' });
-
-  const ip = getIP(req);
-
+  const { login, haslo, mfa_kod } = req.body || {};
+  if (typeof login !== 'string' || typeof haslo !== 'string' || !login || !haslo) {
+    return res.status(400).json({ error: 'Login i hasło są wymagane' });
+  }
   try {
-    // Sprawdź blokady
-    const blokady = await isBlocked(login, ip);
+    const result = await db.query(
+      `SELECT * FROM uzytkownicy WHERE login = $1 OR (email_hmac = $2 AND email_hmac IS NOT NULL)
+       ORDER BY (login = $1) DESC LIMIT 1`,
+      [login, hmacField(login)]
+    );
+    // Próby liczymy na konto, nie na wpisany tekst — email w innej pisowni to ten sam licznik
+    const klucz = (result.rows[0]?.login ?? login.trim().toLowerCase()).slice(0, 100);
+    await poKolei(klucz, () => zaloguj(req, res, { userId: result.rows[0]?.id, klucz, login, haslo, mfa_kod }));
+  } catch (err) {
+    console.error(err);
+    if (!res.headersSent) res.status(500).json({ error: 'Błąd serwera' });
+  }
+});
+
+async function zaloguj(req, res, { userId, klucz, login, haslo, mfa_kod }) {
+    const ip = getIP(req);
+    const blokady = await isBlocked(klucz, ip);
     if (blokady.length > 0) {
-      await log({ login_proba: login, ip, akcja: 'login_blocked', sukces: false, szczegoly: 'Zablokowany' });
+      await log({ login_proba: klucz, ip, akcja: 'login_blocked', sukces: false, szczegoly: 'Zablokowany' });
       return res.status(429).json({ error: 'Konto lub adres IP jest zablokowany. Spróbuj ponownie za godzinę.' });
     }
 
-    const result = await db.query(
-      `SELECT * FROM uzytkownicy WHERE login = $1 OR (email_hmac = $2 AND email_hmac IS NOT NULL)`,
-      [login, hmacField(login)]
-    );
-    const user = result.rows[0];
-    if (user) {
-      user.email = user.email_enc ? decryptField(user.email_enc) : user.email;
-      user.telefon = user.telefon_enc ? decryptField(user.telefon_enc) : user.telefon;
-    }
-
+    // Świeży odczyt — w kolejce poprzednie żądanie mogło zużyć kod zapasowy
+    const user = userId ? (await db.query('SELECT * FROM uzytkownicy WHERE id=$1', [userId])).rows[0] : null;
     if (!user) {
-      await log({ login_proba: login, ip, akcja: 'login_fail', sukces: false, szczegoly: 'Nieznany login' });
-      const nowe = await checkFailedLogins(login, ip);
-      if (nowe.length > 0) {
-        await sendAdminAlert(login, ip, nowe, 'login_blocked');
-      }
+      await udawajWeryfikacje(haslo);
+      await nieudanaProba({ klucz, ip, szczegoly: 'Nieznany login' });
       return res.status(401).json({ error: 'Nieprawidłowy login lub hasło' });
     }
 
@@ -132,59 +182,31 @@ router.post('/login', async (req, res) => {
       return res.status(403).json({ awaiting_reset: true, error: 'Zmiana hasła możliwa tylko przez link wysłany na email.' });
     }
 
-    const valid = await verifyHaslo(haslo, user.haslo_hash);
-    if (!valid) {
-      await log({ uzytkownik_id: user.id, login_proba: login, ip, akcja: 'login_fail', sukces: false, szczegoly: 'Złe hasło' });
-      const nowe = await checkFailedLogins(login, ip);
-      if (nowe.length > 0) {
-        await sendAdminAlert(login, ip, nowe, 'login_blocked');
-      }
+    if (!await verifyHaslo(haslo, user.haslo_hash)) {
+      await nieudanaProba({ user, klucz, ip, szczegoly: 'Złe hasło' });
       return res.status(401).json({ error: 'Nieprawidłowy login lub hasło' });
     }
 
-    // Sprawdź MFA
     if (user.mfa_enabled) {
-      if (!mfa_kod) {
-        return res.status(200).json({ mfa_required: true });
-      }
-      const { decryptMfaSecret, verifyBackupCode } = await import('../crypto.js');
-      const secret = decryptMfaSecret(user.mfa_secret);
-      const validTotp = verifyTotpCode(secret, mfa_kod);
-
-      if (!validTotp) {
-        const codes = user.mfa_backup_codes || [];
-        let usedIdx = -1;
-        for (let i = 0; i < codes.length; i++) {
-          if (await verifyBackupCode(mfa_kod, codes[i])) { usedIdx = i; break; }
-        }
-        if (usedIdx === -1) {
-          await log({ uzytkownik_id: user.id, login_proba: login, ip, akcja: 'login_fail', sukces: false, szczegoly: 'Zły kod MFA' });
-          const nowe = await checkFailedLogins(login, ip);
-          if (nowe.length > 0) await sendAdminAlert(login, ip, nowe, 'login_blocked');
-          return res.status(401).json({ error: 'Nieprawidłowy kod MFA' });
-        }
-        const newCodes = codes.filter((_, i) => i !== usedIdx);
-        await db.query('UPDATE uzytkownicy SET mfa_backup_codes=$1 WHERE id=$2', [newCodes, user.id]);
+      if (!mfa_kod) return res.status(200).json({ mfa_required: true });
+      if (!await sprawdzKodMfa(user, mfa_kod)) {
+        await nieudanaProba({ user, klucz, ip, szczegoly: 'Zły kod MFA' });
+        return res.status(401).json({ error: 'Nieprawidłowy kod MFA' });
       }
     }
 
     // Wymuszona zmiana hasla
     if (user.force_password_change) {
-      return res.status(200).json({ password_change_required: true, user_id: user.id });
+      // Sesji jeszcze nie ma — krótki token pozwala wyłącznie ustawić nowe hasło
+      const zmiana_token = jwt.sign({ id: user.id, purpose: 'zmiana-hasla' }, process.env.JWT_SECRET, { expiresIn: '10m' });
+      return res.status(200).json({ password_change_required: true, zmiana_token });
     }
 
     // MFA wymuszone ale nie skonfigurowane
     const mfaSetupRequired = user.mfa_wymuszone && !user.mfa_enabled;
 
-    const expiry = jwtExpiry(req);
-    const token = jwt.sign(
-      { id: user.id, login: user.login, rola: user.rola, uczen_id: user.uczen_id, mfaSetupRequired },
-      process.env.JWT_SECRET,
-      { expiresIn: expiry }
-    );
-
     // Log udanego logowania
-    await log({ uzytkownik_id: user.id, login_proba: login, ip, akcja: 'login_ok', sukces: true });
+    await log({ uzytkownik_id: user.id, login_proba: klucz, ip, akcja: 'login_ok', sukces: true });
 
     // Sprawdź siłę hasła w tle i zapisz wynik
     const slabe = walidujSilnoscHasla(haslo).length > 0;
@@ -219,71 +241,35 @@ router.post('/login', async (req, res) => {
       sendAdminAlert(login, ip, [{ typ: 'hibp_wyciekle', wartosc: `${login} loguje się z wyciekłym hasłem` }], 'hibp_wyciekle').catch(() => {});
     }
 
-    // Ustaw httpOnly cookie z tokenem
-    const maxAge = expiry === '30d' ? 30 * 24 * 60 * 60 * 1000
-      : expiry === '24h' ? 24 * 60 * 60 * 1000
-      : 24 * 60 * 60 * 1000;
-
-    res.cookie('token', token, {
-      httpOnly: true,      // niedostępny przez JavaScript
-      secure: true,        // tylko HTTPS
-      sameSite: 'strict',  // CSRF protection
-      maxAge,
-      path: '/',
-    });
-
+    const token = wystawSesje(req, res, user, mfaSetupRequired);
     res.json({
       token, // zostawiamy dla kompatybilności — frontend może używać cookie lub nagłówka
       user: { id: user.id, login: user.login, rola: user.rola, uczen_id: user.uczen_id, mfaSetupRequired },
     });
-  } catch (err) {
-    console.error(err);
-    res.status(500).json({ error: 'Błąd serwera' });
-  }
-});
-
-// ── Rejestracja ───────────────────────────────────────────────────────────────
-router.post('/rejestracja', async (req, res) => {
-  const { login, haslo, rola, uczen_id, email } = req.body;
-  if (!login || !haslo || !rola) return res.status(400).json({ error: 'Brakuje danych' });
-
-  try {
-    const count = await db.query('SELECT COUNT(*) FROM uzytkownicy');
-    if (parseInt(count.rows[0].count) > 0) {
-      const header = req.headers.authorization;
-      if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'Wymagana autoryzacja' });
-      try {
-        const decoded = jwt.verify(header.slice(7), process.env.JWT_SECRET, { algorithms: ['HS256'] });
-        if (decoded.rola !== 'ksiegowy') return res.status(403).json({ error: 'Brak uprawnień' });
-      } catch {
-        return res.status(401).json({ error: 'Nieprawidłowy token' });
-      }
-    }
-
-    const haslo_hash = await hashHaslo(haslo);
-    const result = await db.query(
-      'INSERT INTO uzytkownicy (login, haslo_hash, rola, uczen_id, email_enc, email_hmac) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, login, rola, uczen_id',
-      [login, haslo_hash, rola, uczen_id || null, encryptField(process.env.ADMIN_EMAIL || null), hmacField(process.env.ADMIN_EMAIL || null)]
-    );
-    res.status(201).json(result.rows[0]);
-  } catch (err) {
-    if (err.code === '23505') return res.status(409).json({ error: 'Login już zajęty' });
-    console.error(err);
-    res.status(500).json({ error: 'Błąd serwera' });
-  }
-});
+}
 
 // ── Zmiana hasła ──────────────────────────────────────────────────────────────
-router.post('/zmien-haslo', requireAuth, async (req, res) => {
-  const { stare_haslo, nowe_haslo } = req.body;
-  if (!stare_haslo || !nowe_haslo) return res.status(400).json({ error: 'Brakuje danych' });
-  if (nowe_haslo.length < 8) return res.status(400).json({ error: 'Hasło min. 8 znaków' });
+router.post('/zmien-haslo', requireAuth, (req, res) => poKolei(req.user.login, async () => {
+  const { stare_haslo, nowe_haslo } = req.body || {};
+  if (typeof stare_haslo !== 'string' || typeof nowe_haslo !== 'string' || !stare_haslo || !nowe_haslo) {
+    return res.status(400).json({ error: 'Brakuje danych' });
+  }
+  const ip = getIP(req);
 
   try {
+    if ((await isBlocked(req.user.login, ip)).length > 0) {
+      return res.status(403).json({ blocked: true, error: 'Konto lub adres IP jest zablokowany' });
+    }
     const result = await db.query('SELECT * FROM uzytkownicy WHERE id=$1', [req.user.id]);
     const user = result.rows[0];
-    const valid = await verifyHaslo(stare_haslo, user.haslo_hash);
-    if (!valid) return res.status(401).json({ error: 'Nieprawidłowe stare hasło' });
+    if (!await verifyHaslo(stare_haslo, user.haslo_hash)) {
+      await nieudanaProba({ user, klucz: user.login, ip, szczegoly: 'Złe hasło (zmiana hasła)' });
+      return res.status(400).json({ error: 'Nieprawidłowe stare hasło' });
+    }
+    const silnoscBledow = walidujSilnoscHasla(nowe_haslo);
+    if (silnoscBledow.length > 0) {
+      return res.status(400).json({ error: `Hasło nie spełnia wymagań: ${silnoscBledow.join(', ')}. Wymagania: ${PASSWORD_REQUIREMENTS_TEXT}` });
+    }
 
     // Sprawdź HIBP przed zmianą — zablokuj jeśli wyciekłe (chyba że pomijaj_hibp)
     const hibpBlokada1 = await walidujHasloHIBP(nowe_haslo, user.pomijaj_hibp);
@@ -292,24 +278,26 @@ router.post('/zmien-haslo', requireAuth, async (req, res) => {
     const haslo_hash = await hashHaslo(nowe_haslo);
     const hibpW1 = await sprawdzHIBP(nowe_haslo);
     await db.query(
-      `UPDATE uzytkownicy SET haslo_hash=$1, hibp_wycieklo=$2, hibp_sprawdzono_at=NOW(), hibp_dismissed_at=NULL, haslo_slabe=FALSE WHERE id=$3`,
+      `UPDATE uzytkownicy SET haslo_hash=$1, hibp_wycieklo=$2, hibp_sprawdzono_at=NOW(), hibp_dismissed_at=NULL, haslo_slabe=FALSE,
+        sessions_invalidated_at=date_trunc('second', NOW()) WHERE id=$3`,
       [haslo_hash, hibpW1?.wyciekło ?? null, user.id]
     );
     await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'zmiana_hasla', sukces: true });
-    res.json({ ok: true });
+    // Pozostałe sesje właśnie wygasły — bieżąca dostaje nowy token
+    res.json({ ok: true, token: wystawSesje(req, res, user) });
   } catch (err) {
     console.error(err);
     res.status(500).json({ error: 'Błąd serwera' });
   }
-});
+}));
 
 // ── Reset hasła — wyślij email ────────────────────────────────────────────────
 router.post('/reset-hasla/wyslij', resetLimiter, async (req, res) => {
-  const { email, captcha_token, captcha_answer } = req.body;
+  const { captcha_token, captcha_answer } = req.body || {};
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   const ip = getIP(req);
 
   // Weryfikacja CAPTCHA z logowaniem
-  const { verifyCaptcha } = await import('../captcha.js');
   if (!verifyCaptcha(captcha_token, captcha_answer)) {
     await log({ ip, akcja: 'captcha_fail', zasob: '/reset-hasla/wyslij', sukces: false,
       szczegoly: `Błędna CAPTCHA przy próbie resetu hasła${email ? ' dla: ' + email : ''}` }).catch(() => {});
@@ -323,8 +311,10 @@ router.post('/reset-hasla/wyslij', resetLimiter, async (req, res) => {
 
   try {
     const result = await db.query('SELECT * FROM uzytkownicy WHERE email_hmac=$1', [hmacField(email)]);
-    // Zawsze zwracamy 200 żeby nie ujawniać czy email istnieje
-    if (!result.rows[0]) return res.json({ ok: true });
+    // Zawsze 200 i bez czekania na wysyłkę — ani treść, ani czas odpowiedzi
+    // (ani awaria SMTP) nie zdradzają, czy email istnieje
+    res.json({ ok: true });
+    if (!result.rows[0]) return;
 
     const user = result.rows[0];
     const { raw, hash } = generateResetToken();
@@ -343,20 +333,17 @@ router.post('/reset-hasla/wyslij', resetLimiter, async (req, res) => {
     await sendAdminAlert(email, ip, [{
       typ: 'reset_hasla',
       wartosc: `Wysłano link resetu hasła na adres: ${email}`,
-    }], 'reset_hasla').catch(() => {});
-
-    res.json({ ok: true });
+    }], 'reset_hasla');
   } catch (err) {
     console.error(err);
-    res.status(500).json({ error: 'Błąd serwera' });
+    if (!res.headersSent) res.status(500).json({ error: 'Błąd serwera' });
   }
 });
 
 // ── Reset hasła — ustaw nowe ──────────────────────────────────────────────────
 router.post('/reset-hasla/ustaw', async (req, res) => {
-  const { token, nowe_haslo } = req.body;
-  if (!token || !nowe_haslo) return res.status(400).json({ error: 'Brakuje danych' });
-  if (nowe_haslo.length < 8) return res.status(400).json({ error: 'Hasło min. 8 znaków' });
+  const { token, nowe_haslo } = req.body || {};
+  if (typeof token !== 'string' || typeof nowe_haslo !== 'string') return res.status(400).json({ error: 'Brakuje danych' });
 
   try {
     const hash = hashResetToken(token);
@@ -383,11 +370,17 @@ router.post('/reset-hasla/ustaw', async (req, res) => {
     const haslo_hash = await hashHaslo(nowe_haslo);
 
     const hibpW2 = await sprawdzHIBP(nowe_haslo);
+    // Atomowe zużycie tokenu — z dwóch równoległych żądań wygra jedno
+    const zuzyty = await db.query(
+      'UPDATE tokeny_reset SET wykorzystany=TRUE WHERE id=$1 AND wykorzystany=FALSE AND wygasa_o>NOW()',
+      [tokenRow.id]
+    );
+    if (zuzyty.rowCount === 0) return res.status(400).json({ error: 'Token nieważny lub wygasły' });
     await db.query(
-      `UPDATE uzytkownicy SET haslo_hash=$1, awaiting_password_reset=FALSE, sessions_invalidated_at=NOW(), hibp_wycieklo=$2, hibp_sprawdzono_at=NOW(), hibp_dismissed_at=NULL, haslo_slabe=FALSE WHERE id=$3`,
+      `UPDATE uzytkownicy SET haslo_hash=$1, awaiting_password_reset=FALSE, force_password_change=FALSE, sessions_invalidated_at=date_trunc('second', NOW()), hibp_wycieklo=$2, hibp_sprawdzono_at=NOW(), hibp_dismissed_at=NULL, haslo_slabe=FALSE WHERE id=$3`,
       [haslo_hash, hibpW2?.wyciekło ?? null, tokenRow.uzytkownik_id]
     );
-    await db.query('UPDATE tokeny_reset SET wykorzystany=TRUE WHERE id=$1', [tokenRow.id]);
+    await db.query('UPDATE tokeny_reset SET wykorzystany=TRUE WHERE uzytkownik_id=$1', [tokenRow.uzytkownik_id]);
 
     res.json({ ok: true });
   } catch (err) {
@@ -399,16 +392,19 @@ router.post('/reset-hasla/ustaw', async (req, res) => {
 // ── MFA: generuj secret i QR ──────────────────────────────────────────────────
 router.post('/mfa/setup', requireAuth, async (req, res) => {
   try {
-    const { encryptMfaSecret } = await import('../crypto.js');
-    const userRow = await db.query('SELECT login FROM uzytkownicy WHERE id=$1', [req.user.id]);
+    const userRow = await db.query('SELECT login, mfa_enabled FROM uzytkownicy WHERE id=$1', [req.user.id]);
     const login = userRow.rows[0]?.login || 'uzytkownik';
+    // Nadpisanie działającego sekretu odcięłoby użytkownika od jego aplikacji MFA
+    if (userRow.rows[0]?.mfa_enabled) {
+      return res.status(400).json({ error: 'MFA jest już włączone — najpierw je wyłącz' });
+    }
     const secret = generateSecret();
     const otpauth = generateURI({ secret, label: login, issuer: 'Klasowy Ksiegowy' });
     const qrDataUrl = await qrcode.toDataURL(otpauth);
 
-    // Zapisz tymczasowo niezaszyfrowany secret (aktywacja dopiero po weryfikacji)
+    // Zapisz zaszyfrowany secret (aktywacja dopiero po weryfikacji)
     const encrypted = encryptMfaSecret(secret);
-    await db.query('UPDATE uzytkownicy SET mfa_secret=$1 WHERE id=$2', [encrypted, req.user.id]);
+    await db.query('UPDATE uzytkownicy SET mfa_secret=$1 WHERE id=$2 AND mfa_enabled=FALSE', [encrypted, req.user.id]);
 
     res.json({ qr: qrDataUrl, secret });
   } catch (err) {
@@ -423,9 +419,9 @@ router.post('/mfa/aktywuj', requireAuth, async (req, res) => {
   if (!kod) return res.status(400).json({ error: 'Brakuje kodu' });
 
   try {
-    const { decryptMfaSecret, hashBackupCode } = await import('../crypto.js');
-    const userRow = await db.query('SELECT mfa_secret FROM uzytkownicy WHERE id=$1', [req.user.id]);
+    const userRow = await db.query('SELECT mfa_secret, mfa_enabled FROM uzytkownicy WHERE id=$1', [req.user.id]);
     const user = userRow.rows[0];
+    if (user?.mfa_enabled) return res.status(400).json({ error: 'MFA jest już włączone' });
     if (!user?.mfa_secret) return res.status(400).json({ error: 'Najpierw wygeneruj QR kod' });
 
     const secret = decryptMfaSecret(user.mfa_secret);
@@ -451,9 +447,10 @@ router.post('/mfa/aktywuj', requireAuth, async (req, res) => {
 });
 
 // ── MFA: wyłącz ───────────────────────────────────────────────────────────────
-router.post('/mfa/wylacz', requireAuth, async (req, res) => {
-  const { haslo } = req.body;
-  if (!haslo) return res.status(400).json({ error: 'Podaj hasło aby wyłączyć MFA' });
+router.post('/mfa/wylacz', requireAuth, (req, res) => poKolei(req.user.login, async () => {
+  const { haslo } = req.body || {};
+  const ip = getIP(req);
+  if (typeof haslo !== 'string' || !haslo) return res.status(400).json({ error: 'Podaj hasło aby wyłączyć MFA' });
 
   try {
     const result = await db.query('SELECT * FROM uzytkownicy WHERE id=$1', [req.user.id]);
@@ -463,8 +460,13 @@ router.post('/mfa/wylacz', requireAuth, async (req, res) => {
       return res.status(403).json({ error: 'MFA jest wymuszone przez księgowego' });
     }
 
-    const valid = await verifyHaslo(haslo, user.haslo_hash);
-    if (!valid) return res.status(401).json({ error: 'Nieprawidłowe hasło' });
+    if ((await isBlocked(user.login, ip)).length > 0) {
+      return res.status(403).json({ blocked: true, error: 'Konto lub adres IP jest zablokowany' });
+    }
+    if (!await verifyHaslo(haslo, user.haslo_hash)) {
+      await nieudanaProba({ user, klucz: user.login, ip, szczegoly: 'Złe hasło (wyłączanie MFA)' });
+      return res.status(400).json({ error: 'Nieprawidłowe hasło' });
+    }
 
     await db.query(
       'UPDATE uzytkownicy SET mfa_enabled=FALSE, mfa_secret=NULL, mfa_backup_codes=NULL WHERE id=$1',
@@ -476,7 +478,7 @@ router.post('/mfa/wylacz', requireAuth, async (req, res) => {
     console.error(err);
     res.status(500).json({ error: 'Błąd serwera' });
   }
-});
+}));
 
 // ── MFA: status ───────────────────────────────────────────────────────────────
 router.get('/mfa/status', requireAuth, async (req, res) => {
@@ -491,13 +493,18 @@ router.get('/mfa/status', requireAuth, async (req, res) => {
   }
 });
 
-// ── Wymuszona zmiana hasła (bez tokenu, po zalogowaniu) ──────────────────────
-router.post('/wymuszona-zmiana-hasla', requireAuth, async (req, res) => {
-  const { nowe_haslo } = req.body;
-  const user_id = req.user.id; // zawsze ID zalogowanego użytkownika
-  if (!nowe_haslo) return res.status(400).json({ error: 'Brakuje nowego hasła' });
-  if (nowe_haslo.length < 8) return res.status(400).json({ error: 'Hasło min. 8 znaków' });
-
+// ── Wymuszona zmiana hasła — token zmiany wydaje /login po poprawnym haśle (i MFA) ──
+router.post('/wymuszona-zmiana-hasla', async (req, res) => {
+  const { nowe_haslo, zmiana_token } = req.body || {};
+  if (typeof nowe_haslo !== 'string' || !nowe_haslo) return res.status(400).json({ error: 'Brakuje nowego hasła' });
+  let user_id;
+  try {
+    const d = jwt.verify(zmiana_token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    if (d.purpose !== 'zmiana-hasla') throw new Error('zły typ tokenu');
+    user_id = d.id;
+  } catch {
+    return res.status(401).json({ error: 'Czas na zmianę hasła minął — zaloguj się ponownie' });
+  }
 
   try {
     const result = await db.query(
@@ -522,7 +529,8 @@ router.post('/wymuszona-zmiana-hasla', requireAuth, async (req, res) => {
     const hibpWynikW = await sprawdzHIBP(nowe_haslo);
     await db.query(
       `UPDATE uzytkownicy SET haslo_hash=$1, force_password_change=FALSE,
-        hibp_wycieklo=$2, hibp_sprawdzono_at=NOW(), hibp_dismissed_at=NULL WHERE id=$3`,
+        hibp_wycieklo=$2, hibp_sprawdzono_at=NOW(), hibp_dismissed_at=NULL, haslo_slabe=FALSE,
+        sessions_invalidated_at=date_trunc('second', NOW()) WHERE id=$3`,
       [haslo_hash, hibpWynikW?.wyciekło ?? null, user_id]
     );
     await log({ uzytkownik_id: user_id, ip: getIP(req), akcja: 'wymuszona_zmiana_hasla', sukces: true });
@@ -533,7 +541,6 @@ router.post('/wymuszona-zmiana-hasla', requireAuth, async (req, res) => {
   }
 });
 
-export default router;
 
 // GET /auth/hibp-status — stan HIBP dla zalogowanego usera
 router.get('/hibp-status', requireAuth, async (req, res) => {
@@ -571,8 +578,22 @@ router.post('/hibp-dismiss', requireAuth, async (req, res) => {
   }
 });
 
-// POST /auth/logout — wyczyść httpOnly cookie
-router.post('/logout', (req, res) => {
+// POST /auth/logout — unieważnij token i wyczyść ciasteczka
+router.post('/logout', async (req, res) => {
+  const header = req.headers.authorization;
+  const tokeny = [req.cookies?.token, header?.startsWith('Bearer ') ? header.slice(7) : null].filter(Boolean);
+  for (const t of tokeny) {
+    try {
+      const d = jwt.verify(t, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+      if (d.jti) {
+        await db.query(
+          'INSERT INTO uniewaznione_tokeny (jti, wygasa_o) VALUES ($1, to_timestamp($2)) ON CONFLICT DO NOTHING',
+          [d.jti, d.exp]
+        );
+      }
+    } catch { /* token nieważny lub wygasły — nie ma czego unieważniać */ }
+  }
+  res.clearCookie('step_up', { httpOnly: true, secure: true, sameSite: 'strict', path: '/api' });
   res.clearCookie('token', { httpOnly: true, secure: true, sameSite: 'strict', path: '/' });
   res.json({ ok: true });
 });
@@ -604,3 +625,5 @@ router.post('/haslo-slabe-dismiss', requireAuth, async (req, res) => {
     res.status(500).json({ error: 'Błąd serwera' });
   }
 });
+
+export default router;

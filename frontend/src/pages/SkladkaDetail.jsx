@@ -20,8 +20,12 @@ function ZalacznikItem({ wyplataId, z }) {
 
   useEffect(() => {
     const token = localStorage.getItem('token');
+    let objectUrl = null, anulowano = false;
     fetch(`/api/wyplaty/${wyplataId}/zalacznik/${z.id}`, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } })
-      .then(r => r.blob()).then(b => setUrl(URL.createObjectURL(b))).catch(() => {});
+      .then(r => { if (!r.ok) throw new Error('Błąd pobierania'); return r.blob(); })
+      .then(b => { if (!anulowano) setUrl(objectUrl = URL.createObjectURL(b)); })
+      .catch(() => {});
+    return () => { anulowano = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [wyplataId, z.id, z.legacy]);
 
   return (
@@ -455,7 +459,11 @@ export default function SkladkaDetail() {
     setLoading(false);
   };
 
-  useEffect(() => { load(); getMailingConfig().then(c => setSmsEnabled(c.sms_enabled)).catch(() => {}); }, [id]);
+  useEffect(() => {
+    load();
+    // Tylko księgowy — dla innych ról to 403, a seria takich odpowiedzi blokuje IP
+    if (isKsiegowy) getMailingConfig().then(c => setSmsEnabled(c.sms_enabled)).catch(() => {});
+  }, [id, isKsiegowy]);
 
   const handleSaveWplata = async (form) => {
     if (form.id) await api.updateWplata(form.id, { kwota: form.kwota, data: form.data, notatka: form.notatka });
@@ -896,12 +904,15 @@ export default function SkladkaDetail() {
               {mailingModal.odbiorcy.length > 0 && (
                 <button onClick={async () => {
                   const emailIds = mailingModal.odbiorcy.filter(o => mailingPerUser.get(o.uzytkownik_id)?.email !== false).map(o => o.uzytkownik_id);
-                  const smsIds = mailingModal.odbiorcy.filter(o => mailingPerUser.get(o.uzytkownik_id)?.sms).map(o => o.uzytkownik_id);
+                  const smsOdbiorcy = mailingModal.odbiorcy.filter(o => mailingPerUser.get(o.uzytkownik_id)?.sms);
+                  const smsIds = smsOdbiorcy.map(o => o.uzytkownik_id);
+                  const wymuszone = smsOdbiorcy.filter(o => !o.sms_powiadomienia);
+                  if (wymuszone.length && !await confirm(`Te osoby wyłączyły SMS: ${wymuszone.map(o => o.uczen).join(', ')}. Wysłać mimo to?`)) return;
                   if (!emailIds.length && !smsIds.length) return;
                   setMailingModal(null);
                   try {
                     const kanaly = [...(emailIds.length ? ['email'] : []), ...(smsIds.length ? ['sms'] : [])];
-                    const r = await mailingSkladka(data.id, kanaly, emailIds, smsIds);
+                    const r = await mailingSkladka(data.id, kanaly, emailIds, smsIds, wymuszone.length > 0);
                     const parts = [r.wyslano && `${r.wyslano} maili`, r.wyslano_sms && `${r.wyslano_sms} SMS`].filter(Boolean);
                     await alert('Wysłano: ' + (parts.join(', ') || '0') + (r.bledy?.length ? '. Błędy: ' + r.bledy.join(', ') : ''), 'success');
                   } catch (e) { await alert('Błąd: ' + e.message, 'error'); }

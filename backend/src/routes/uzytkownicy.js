@@ -8,17 +8,13 @@ import { requireAuth, requireKsiegowy, requireAdmin, requireStepUp, hasStepUp } 
 import { log, getIP } from '../logger.js';
 import { sendWelcome } from '../mailer.js';
 import crypto from 'crypto';
-import jwt from 'jsonwebtoken';
 
 const router = Router();
 
 function decryptUser(u) {
   if (!u) return u;
-  return {
-    ...u,
-    email: decryptField(u.email_enc) || null,
-    telefon: decryptField(u.telefon_enc) || null,
-  };
+  const { email_enc, telefon_enc, email_hmac: _hmac, ...reszta } = u; // szyfrogramy zostają na serwerze
+  return { ...reszta, email: decryptField(email_enc), telefon: decryptField(telefon_enc) };
 }
 
 
@@ -34,7 +30,8 @@ function sanitizeCsv(val) {
 
 function formatTelefon(tel) {
   if (!tel) return null;
-  const digits = tel.replace(/\D/g, '');
+  let digits = tel.replace(/\D/g, '');
+  if (digits.length === 11 && digits.startsWith('48')) digits = digits.slice(2); // prefiks +48
   if (!digits) return null;
   // Format: xxx xxx xxx (9 cyfr)
   const fmt = digits.slice(0, 9).replace(/(\d{3})(\d{3})(\d{0,3})/, '$1 $2 $3').trim();
@@ -51,8 +48,13 @@ function walidujEmail(email) {
 function walidujTelefon(tel) {
   if (!tel) return null;
   // Dozwolone: cyfry, spacje, +, -, (, )
-  const re = /^[0-9\s\+\-\(\)]{7,20}$/;
+  const re = /^[0-9\s+\-()]{7,20}$/;
   return re.test(tel) ? null : 'Nieprawidłowy format numeru telefonu (cyfry, spacje, +, -, nawiasy)';
+}
+
+function odmowaStepUp(res) {
+  res.locals.oczekiwanaOdmowa = true;
+  return res.status(403).json({ error: 'Ta akcja wymaga ponownego potwierdzenia tożsamości', step_up_required: true });
 }
 
 // GET /uzytkownicy
@@ -73,26 +75,19 @@ router.get('/', requireKsiegowy, async (req, res) => {
 });
 
 // POST /uzytkownicy
-router.post('/', async (req, res) => {
+router.post('/', requireAdmin, async (req, res) => {
   const { login, haslo, rola, uczen_id, email, imie, nazwisko } = req.body;
   if (!login || !haslo || !rola) return res.status(400).json({ error: 'Brakuje danych' });
   const DOZWOLONE_ROLE = ['admin', 'ksiegowy', 'podglad_pelny', 'podglad'];
   if (!DOZWOLONE_ROLE.includes(rola)) return res.status(400).json({ error: `Niedozwolona rola: "${rola}". Dozwolone: ${DOZWOLONE_ROLE.join(', ')}` });
 
   try {
-    const count = await db.query('SELECT COUNT(*) FROM uzytkownicy');
-    if (parseInt(count.rows[0].count) > 0) {
-      const header = req.headers.authorization;
-      if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'Wymagana autoryzacja' });
-      const decoded = jwt.verify(header.slice(7), process.env.JWT_SECRET);
-      if (decoded.rola !== 'admin') return res.status(403).json({ error: 'Brak uprawnień — wymagana rola admin' });
-      // Tworzenie konta admina wymaga świeżego potwierdzenia tożsamości
-      if (rola === 'admin' && !hasStepUp({ cookies: req.cookies, user: { id: decoded.id } })) {
-        return res.status(403).json({ error: 'Ta akcja wymaga ponownego potwierdzenia tożsamości', step_up_required: true });
-      }
+    // Tworzenie konta admina wymaga świeżego potwierdzenia tożsamości
+    if (rola === 'admin' && !hasStepUp(req)) return odmowaStepUp(res);
+    if (rola === 'podglad' && !uczen_id) {
+      return res.status(400).json({ error: 'Rola "Podgląd" wymaga przypisania ucznia' });
     }
 
-    const haslo_hash = await hashHaslo(haslo);
     const silnoscBledow = walidujSilnoscHasla(haslo);
   if (silnoscBledow.length > 0) {
     return res.status(400).json({ error: `Hasło nie spełnia wymagań: ${silnoscBledow.join(', ')}. Wymagania: ${PASSWORD_REQUIREMENTS_TEXT}` });
@@ -100,6 +95,8 @@ router.post('/', async (req, res) => {
   const pomijajHIBP = !!req.body.pomijaj_hibp;
     const hibpErr = await walidujHasloHIBP(haslo, pomijajHIBP);
     if (hibpErr) return res.status(400).json({ error: hibpErr });
+
+    const haslo_hash = await hashHaslo(haslo);
 
     // Walidacja formatu email i telefonu
     const emailErr = walidujEmail(email);
@@ -109,8 +106,8 @@ router.post('/', async (req, res) => {
 
     // Sprawdź unikalność loginu i emaila
     const conflict = await db.query(
-      `SELECT login, email_hmac FROM uzytkownicy WHERE login=$1 OR (email_hmac=$2 AND email_hmac IS NOT NULL AND $2 != '')`,
-      [login, email || '']
+      `SELECT login, email_hmac FROM uzytkownicy WHERE login=$1 OR (email_hmac=$2 AND email_hmac IS NOT NULL)`,
+      [login, hmacField(email)]
     );
     if (conflict.rows.length > 0) {
       const row = conflict.rows[0];
@@ -128,11 +125,11 @@ router.post('/', async (req, res) => {
        RETURNING id, login, rola, uczen_id, email_enc, email_hmac, imie, nazwisko, telefon_enc, sms_powiadomienia, pomijaj_hibp`,
       [login, haslo_hash, rola, uczen_id || null, emailEnc, emailHmac, imie || null, nazwisko || null, telefonEnc, req.body.sms_powiadomienia || false, pomijajHIBP]
     );
-    await log({ uzytkownik_id: req.user?.id, ip: getIP(req), akcja: 'add_uzytkownik', zasob: req.originalUrl,
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'add_uzytkownik', zasob: req.originalUrl,
       szczegoly: `${login} | rola: ${rola}${imie || nazwisko ? ' | ' + [imie, nazwisko].filter(Boolean).join(' ') : ''}` });
-    res.status(201).json(result.rows[0]);
+    res.status(201).json(decryptUser(result.rows[0]));
   } catch (err) {
-    if (err.code === '23505') return res.status(409).json({ error: 'Login już zajęty' });
+    if (err.code === '23505') return res.status(409).json({ error: 'Login lub email już zajęty' });
     console.error(err);
     res.status(500).json({ error: 'Błąd serwera' });
   }
@@ -175,7 +172,7 @@ router.get('/me', requireAuth, async (req, res) => {
       'SELECT id, login, rola, uczen_id, email_enc, telefon_enc, sms_powiadomienia FROM uzytkownicy WHERE id=$1',
       [req.user.id]
     );
-    res.json(result.rows[0] || {});
+    res.json(decryptUser(result.rows[0]) || {});
   } catch (err) {
     res.status(500).json({ error: 'Błąd serwera' });
   }
@@ -197,20 +194,31 @@ router.patch('/me/sms', requireAuth, async (req, res) => {
 
 // PATCH /uzytkownicy/:id
 router.patch('/:id', requireAdmin, async (req, res) => {
-  const { rola, email, uczen_id, imie, nazwisko } = req.body;
+  const { rola } = req.body;
+  if (rola && !['admin', 'ksiegowy', 'podglad_pelny', 'podglad'].includes(rola)) {
+    return res.status(400).json({ error: 'Niedozwolona rola' });
+  }
   try {
     const stary = await db.query('SELECT login, rola, email_enc, email_hmac, imie, nazwisko, telefon_enc, uczen_id, sms_powiadomienia, pomijaj_hibp FROM uzytkownicy WHERE id=$1', [req.params.id]);
     const staryRow = stary.rows[0];
+    if (!staryRow) return res.status(404).json({ error: 'Nie znaleziono' });
 
-    // Zmiana roli wymaga świeżego potwierdzenia tożsamości
-    if (rola && staryRow && rola !== staryRow.rola && !hasStepUp(req)) {
-      return res.status(403).json({ error: 'Ta akcja wymaga ponownego potwierdzenia tożsamości', step_up_required: true });
-    }
+    // Pola nieprzysłane zostają bez zmian; pusty tekst je czyści
+    const pole = (nazwa, dotychczas) => (req.body[nazwa] !== undefined ? req.body[nazwa] || null : dotychczas);
+    const staryEmail = decryptField(staryRow.email_enc);
+    const email = pole('email', staryEmail);
+    const uczen_id = pole('uczen_id', staryRow.uczen_id);
+    const imie = pole('imie', staryRow.imie);
+    const nazwisko = pole('nazwisko', staryRow.nazwisko);
+
+    // Zmiana roli wymaga świeżego potwierdzenia tożsamości; zmiana emaila także,
+    // bo na ten adres idzie link do ustawienia hasła
+    const zmianaRoli = rola && rola !== staryRow.rola;
+    if ((zmianaRoli || email !== staryEmail) && !hasStepUp(req)) return odmowaStepUp(res);
 
     // Rola podglad wymaga przypisanego ucznia
     const nowaRola = rola || staryRow?.rola;
-    const nowyUczenId = uczen_id !== undefined ? uczen_id : staryRow?.uczen_id;
-    if (nowaRola === 'podglad' && !nowyUczenId)
+    if (nowaRola === 'podglad' && !uczen_id)
       return res.status(400).json({ error: 'Rola "Podgląd" wymaga przypisania ucznia' });
 
     // Nie pozwól jedynemu adminowi zmienić sobie roli
@@ -235,16 +243,15 @@ router.patch('/:id', requireAdmin, async (req, res) => {
     if (email && hmacField(email) !== staryRow?.email_hmac) {
       const emailConflict = await db.query(
         'SELECT id FROM uzytkownicy WHERE email_hmac=$1 AND id!=$2',
-        [email, req.params.id]
+        [hmacField(email), req.params.id]
       );
       if (emailConflict.rows.length > 0) return res.status(409).json({ error: 'Email już zajęty' });
     }
 
     // Przygotuj zaszyfrowane wartości przed UPDATE
-    const nowyEmail = email || null;
     const nowyTelefon = req.body.telefon !== undefined ? formatTelefon(req.body.telefon) : decryptField(staryRow?.telefon_enc) || null;
-    const updateEmailEnc = nowyEmail ? encryptField(nowyEmail) : null;
-    const updateEmailHmac = nowyEmail ? hmacField(nowyEmail) : null;
+    const updateEmailEnc = encryptField(email);
+    const updateEmailHmac = hmacField(email);
     const updateTelefonEnc = nowyTelefon ? encryptField(nowyTelefon) : null;
 
     const result = await db.query(
@@ -261,7 +268,7 @@ router.patch('/:id', requireAdmin, async (req, res) => {
        WHERE id = $10
        RETURNING id, login, rola, uczen_id, email_enc, imie, nazwisko, telefon_enc, sms_powiadomienia, pomijaj_hibp, mfa_enabled, mfa_wymuszone, force_password_change`,
       [
-        rola || null, updateEmailEnc, updateEmailHmac, uczen_id || null, imie || null, nazwisko || null,
+        rola || null, updateEmailEnc, updateEmailHmac, uczen_id, imie, nazwisko,
         updateTelefonEnc,
         req.body.sms_powiadomienia !== undefined ? !!req.body.sms_powiadomienia : staryRow?.sms_powiadomienia || false,
         req.body.pomijaj_hibp !== undefined ? !!req.body.pomijaj_hibp : staryRow?.pomijaj_hibp || false,
@@ -277,17 +284,17 @@ router.patch('/:id', requireAdmin, async (req, res) => {
         // Unieważnij sesję przy zmianie roli — stary JWT miał starą rolę
         await db.query('UPDATE uzytkownicy SET sessions_invalidated_at=NOW() WHERE id=$1', [req.params.id]);
       }
-      if (decryptField(staryRow.email_enc) !== (email || null)) zmiany.push(`email: ${decryptField(staryRow.email_enc) || '—'} → ${email || '—'}`);
-      if (decryptField(staryRow.telefon_enc) !== (req.body.telefon || null)) zmiany.push(`telefon: zmieniony`);
-      if (imie && staryRow.imie !== (imie || null)) zmiany.push(`imię: ${staryRow.imie || '—'} → ${imie}`);
-      if (nazwisko && staryRow.nazwisko !== (nazwisko || null)) zmiany.push(`nazwisko: ${staryRow.nazwisko || '—'} → ${nazwisko}`);
-      const nowyUczen = uczen_id !== undefined ? (uczen_id || null) : staryRow.uczen_id;
-      if (staryRow.uczen_id !== nowyUczen) zmiany.push(`uczeń: ${staryRow.uczen_id || '—'} → ${nowyUczen || '—'}`);
+      if (staryEmail !== email) zmiany.push(`email: ${staryEmail || '—'} → ${email || '—'}`);
+      if (decryptField(staryRow.telefon_enc) !== nowyTelefon) zmiany.push(`telefon: zmieniony`);
+      if (staryRow.imie !== imie) zmiany.push(`imię: ${staryRow.imie || '—'} → ${imie || '—'}`);
+      if (staryRow.nazwisko !== nazwisko) zmiany.push(`nazwisko: ${staryRow.nazwisko || '—'} → ${nazwisko || '—'}`);
+      if (staryRow.uczen_id !== uczen_id) zmiany.push(`uczeń: ${staryRow.uczen_id || '—'} → ${uczen_id || '—'}`);
     }
     await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'edit_uzytkownik', zasob: req.originalUrl,
       szczegoly: `${result.rows[0].login}${zmiany.length ? ' | ' + zmiany.join(', ') : ''}` });
-    res.json(result.rows[0]);
+    res.json(decryptUser(result.rows[0]));
   } catch (err) {
+    if (err.code === '23505') return res.status(409).json({ error: 'Email już zajęty' });
     console.error(err);
     res.status(500).json({ error: 'Błąd serwera' });
   }
@@ -365,7 +372,7 @@ router.delete('/:id', requireAdmin, requireStepUp, async (req, res) => {
 // CSV: login;haslo;rola;email;imie;nazwisko;telefon;sms_powiadomienia
 router.post('/import-csv', requireAdmin, requireStepUp, async (req, res) => {
   const { csv } = req.body;
-  if (!csv) return res.status(400).json({ error: 'Brak danych CSV' });
+  if (typeof csv !== 'string' || !csv.trim()) return res.status(400).json({ error: 'Brak danych CSV' });
 
   const lines = csv.trim().split('\n').filter(Boolean);
   // Pomiń nagłówek jeśli istnieje
@@ -408,13 +415,17 @@ router.post('/import-csv', requireAdmin, requireStepUp, async (req, res) => {
 
       try {
         const haslo_hash = await hashHaslo(haslo);
+        // SAVEPOINT — błąd jednego wiersza nie może unieważnić całego importu
+        await client.query('SAVEPOINT wiersz');
         await client.query(
           `INSERT INTO uzytkownicy (login, haslo_hash, rola, email_enc, email_hmac, imie, nazwisko, telefon_enc, sms_powiadomienia, force_password_change)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,TRUE)`,
           [login, haslo_hash, rola, encryptField(email), hmacField(email), imie || null, nazwisko || null, encryptField(telFormatted), smsEnabled]
         );
+        await client.query('RELEASE SAVEPOINT wiersz');
         results.dodano++;
       } catch (e) {
+        await client.query('ROLLBACK TO SAVEPOINT wiersz');
         if (e.code === '23505') {
           results.bledy.push(`Wiersz ${i + 1}: login lub email "${login}" już istnieje`);
         } else {
@@ -434,7 +445,7 @@ router.post('/import-csv', requireAdmin, requireStepUp, async (req, res) => {
 });
 
 // POST /uzytkownicy/:id/wyslij-zaproszenie — wyślij mail powitalny z linkiem
-router.post('/:id/wyslij-zaproszenie', requireAdmin, async (req, res) => {
+router.post('/:id/wyslij-zaproszenie', requireAdmin, requireStepUp, async (req, res) => {
   try {
     const result = await db.query('SELECT login, email_enc FROM uzytkownicy WHERE id=$1', [req.params.id]);
     const user = result.rows[0];
@@ -442,18 +453,8 @@ router.post('/:id/wyslij-zaproszenie', requireAdmin, async (req, res) => {
     const userEmail = decryptField(user.email_enc);
     if (!userEmail) return res.status(400).json({ error: 'Użytkownik nie ma adresu email' });
 
-    // Unieważnij stare tokeny resetu
-    await db.query('UPDATE tokeny_reset SET wykorzystany=TRUE WHERE uzytkownik_id=$1', [req.params.id]);
-    // Ustaw losowe hasło i flagę — tylko link z maila pozwoli się zalogować
-    const randomHaslo = crypto.randomBytes(32).toString('hex');
-    const randomHash = await hashHaslo(randomHaslo);
-    await db.query(
-      'UPDATE uzytkownicy SET haslo_hash=$1, sessions_invalidated_at=NOW(), awaiting_password_reset=TRUE WHERE id=$2',
-      [randomHash, req.params.id]
-    );
-
     // Wygeneruj nowy token — czas ważności z body (domyślnie 15 minut)
-    const minuty = Math.min(parseInt(req.body.link_expiry_minutes || 15), 10080); // max 7 dni
+    const minuty = Math.min(Math.max(parseInt(req.body?.link_expiry_minutes, 10) || 15, 5), 10080); // 5 min – 7 dni
     const token = crypto.randomBytes(32).toString('hex');
     const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
     const wygasaO = new Date(Date.now() + minuty * 60 * 1000);
@@ -468,6 +469,17 @@ router.post('/:id/wyslij-zaproszenie', requireAdmin, async (req, res) => {
       : minuty >= 1440 ? '1 dzien' : minuty >= 360 ? '6 godzin' : minuty >= 120 ? '2 godziny'
       : minuty >= 60 ? '1 godzine' : `${minuty} minut`;
     await sendWelcome(userEmail, user.login, resetUrl, expiryLabel);
+
+    // Dopiero po udanej wysyłce — awaria poczty nie może odciąć użytkownika od konta
+    // Unieważnij stare tokeny resetu
+    await db.query('UPDATE tokeny_reset SET wykorzystany=TRUE WHERE uzytkownik_id=$1 AND token_hash<>$2', [req.params.id, tokenHash]);
+    // Ustaw losowe hasło i flagę — tylko link z maila pozwoli się zalogować
+    const randomHaslo = crypto.randomBytes(32).toString('hex');
+    const randomHash = await hashHaslo(randomHaslo);
+    await db.query(
+      'UPDATE uzytkownicy SET haslo_hash=$1, sessions_invalidated_at=NOW(), awaiting_password_reset=TRUE WHERE id=$2',
+      [randomHash, req.params.id]
+    );
 
     await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'edit_uzytkownik', zasob: req.originalUrl,
       szczegoly: `${user.login} | wysłano zaproszenie` });

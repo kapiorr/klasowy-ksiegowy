@@ -7,6 +7,18 @@ import { log, getIP } from '../logger.js';
 
 const router = Router();
 
+const STATUSY = ['aktywna', 'zakonczona', 'wstrzymana'];
+
+// Middleware: zmiany tylko w aktywnej składce (:id)
+async function tylkoAktywna(req, res, next) {
+  const s = await db.query('SELECT status FROM skladki WHERE id=$1', [req.params.id]);
+  if (!s.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
+  if (s.rows[0].status !== 'aktywna') {
+    return res.status(400).json({ error: 'Składka nie jest aktywna — zmiany są zablokowane' });
+  }
+  next();
+}
+
 // GET /skladki
 router.get('/', requireAuth, async (req, res) => {
   try {
@@ -124,13 +136,11 @@ router.post('/', requireKsiegowy, validateBody({
       [nazwa.trim(), kwota_na_osobe, termin || null, opis?.trim() || null]
     );
     // Przypisz tylko aktywnych uczniów
-    const ucznowie = await client.query('SELECT id FROM ucznowie WHERE aktywny = TRUE');
-    for (const u of ucznowie.rows) {
-      await client.query(
-        'INSERT INTO skladka_ucznowie (skladka_id, uczen_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
-        [s.rows[0].id, u.id]
-      );
-    }
+    await client.query(
+      `INSERT INTO skladka_ucznowie (skladka_id, uczen_id)
+       SELECT $1, id FROM ucznowie WHERE aktywny = TRUE`,
+      [s.rows[0].id]
+    );
     await client.query('COMMIT');
     await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'add_skladka', zasob: req.originalUrl,
       szczegoly: `${s.rows[0].nazwa} | ${s.rows[0].kwota_na_osobe} zł/os${s.rows[0].termin ? ' | termin: ' + new Date(s.rows[0].termin).toLocaleDateString('pl-PL') : ''}` });
@@ -145,14 +155,23 @@ router.post('/', requireKsiegowy, validateBody({
 });
 
 // PUT /skladki/:id
-router.put('/:id', requireKsiegowy, async (req, res) => {
+router.put('/:id', requireKsiegowy, validateBody({
+  nazwa: { type: 'string', required: true, max: 200 },
+  kwota_na_osobe: { type: 'number', required: true, min: 0.01, max: 99999 },
+  opis: { type: 'string', max: 2000 },
+  status: { enum: STATUSY },
+}), async (req, res) => {
   const { nazwa, kwota_na_osobe, termin, opis, status } = req.body;
   try {
     const stara = await db.query('SELECT nazwa, kwota_na_osobe, status FROM skladki WHERE id=$1', [req.params.id]);
     const stareRow = stara.rows[0];
+    if (!stareRow) return res.status(404).json({ error: 'Nie znaleziono' });
+    if (stareRow.status === 'zakonczona') {
+      return res.status(400).json({ error: 'Składka archiwalna jest tylko do odczytu' });
+    }
     const result = await db.query(
       `UPDATE skladki SET nazwa=$1, kwota_na_osobe=$2, termin=$3, opis=$4, status=$5 WHERE id=$6 RETURNING *`,
-      [nazwa.trim(), kwota_na_osobe, termin || null, opis?.trim() || null, status, req.params.id]
+      [nazwa.trim(), kwota_na_osobe, termin || null, opis?.trim() || null, status || stareRow.status, req.params.id]
     );
     if (!result.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
     const zmiany = [];
@@ -172,8 +191,7 @@ router.put('/:id', requireKsiegowy, async (req, res) => {
 // PATCH /skladki/:id/status — zmień status składki
 router.patch('/:id/status', requireKsiegowy, async (req, res) => {
   const { status } = req.body;
-  const allowed = ['aktywna', 'zakonczona', 'wstrzymana'];
-  if (!allowed.includes(status)) return res.status(400).json({ error: 'Nieprawidłowy status' });
+  if (!STATUSY.includes(status)) return res.status(400).json({ error: 'Nieprawidłowy status' });
   try {
     const prev = await db.query('SELECT nazwa, status FROM skladki WHERE id=$1', [req.params.id]);
     const result = await db.query(
@@ -204,7 +222,7 @@ router.delete('/:id', requireKsiegowy, requireStepUp, async (req, res) => {
 });
 
 // DELETE /skladki/:id/uczniowie/:uczenId — usuń ucznia ze składki
-router.delete('/:id/uczniowie/:uczenId', requireKsiegowy, async (req, res) => {
+router.delete('/:id/uczniowie/:uczenId', requireKsiegowy, tylkoAktywna, async (req, res) => {
   try {
     const [s2, u2] = await Promise.all([
       db.query('SELECT nazwa FROM skladki WHERE id=$1', [req.params.id]),
@@ -223,7 +241,7 @@ router.delete('/:id/uczniowie/:uczenId', requireKsiegowy, async (req, res) => {
 });
 
 // POST /skladki/:id/uczniowie/:uczenId — dodaj ucznia do składki
-router.post('/:id/uczniowie/:uczenId', requireKsiegowy, async (req, res) => {
+router.post('/:id/uczniowie/:uczenId', requireKsiegowy, tylkoAktywna, async (req, res) => {
   try {
     // Sprawdź czy uczeń jest aktywny
     const u = await db.query('SELECT aktywny FROM ucznowie WHERE id=$1', [req.params.uczenId]);
@@ -250,9 +268,12 @@ router.patch('/kolejnosc', requireKsiegowy, async (req, res) => {
   const { kolejnosc } = req.body;
   if (!Array.isArray(kolejnosc)) return res.status(400).json({ error: 'Nieprawidlowe dane' });
   try {
-    for (const { id, kolejnosc: k } of kolejnosc) {
-      await db.query('UPDATE skladki SET kolejnosc=$1 WHERE id=$2', [k, id]);
-    }
+    // Jedno zapytanie = cała kolejność zapisuje się atomowo
+    await db.query(
+      `UPDATE skladki s SET kolejnosc = n.k
+       FROM unnest($1::uuid[], $2::int[]) AS n(id, k) WHERE s.id = n.id`,
+      [kolejnosc.map(x => x.id), kolejnosc.map(x => x.kolejnosc)]
+    );
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Blad serwera' });

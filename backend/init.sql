@@ -59,7 +59,7 @@ CREATE TABLE skladki (
   kwota_na_osobe NUMERIC(10,2) NOT NULL,
   termin DATE,
   opis TEXT,
-  status VARCHAR(20) NOT NULL DEFAULT 'aktywna' CHECK (status IN ('aktywna', 'zakonczona', 'anulowana')),
+  status VARCHAR(20) NOT NULL DEFAULT 'aktywna' CHECK (status IN ('aktywna', 'zakonczona', 'wstrzymana', 'anulowana')),
   kolejnosc INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -172,10 +172,16 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   subscription JSONB NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
-CREATE UNIQUE INDEX IF NOT EXISTS push_subscriptions_endpoint_idx ON push_subscriptions ((subscription->>'endpoint'));
+CREATE UNIQUE INDEX IF NOT EXISTS push_subscriptions_unique_endpoint ON push_subscriptions (uzytkownik_id, (subscription->>'endpoint'));
 
 CREATE TABLE IF NOT EXISTS hibp_logi (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   wycieklo BOOLEAN NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Tokeny JWT unieważnione przez wylogowanie (sprzątane po wygaśnięciu)
+CREATE TABLE IF NOT EXISTS uniewaznione_tokeny (
+  jti UUID PRIMARY KEY,
+  wygasa_o TIMESTAMPTZ NOT NULL
 );

@@ -42,7 +42,7 @@ export function getIP(req) {
 export async function isBlocked(login, ip) {
   const result = await db.query(
     `SELECT * FROM blokady
-     WHERE (typ='login' AND wartosc=$1) OR (typ='ip' AND wartosc=$2)
+     WHERE ((typ='login' AND wartosc=$1) OR (typ='ip' AND wartosc=$2))
      AND (zablokowany_do IS NULL OR zablokowany_do > NOW())`,
     [login, ip]
   );
@@ -169,6 +169,8 @@ export async function cleanOldLogs() {
   }
   try {
     await db.query(`DELETE FROM tokeny_reset WHERE wygasa_o < NOW() - INTERVAL '7 days'`);
+    await db.query('DELETE FROM uniewaznione_tokeny WHERE wygasa_o < NOW()');
+    await db.query('DELETE FROM blokady WHERE zablokowany_do < NOW()');
     await db.query(`DELETE FROM hibp_logi WHERE created_at < NOW() - INTERVAL '1 year'`);
   } catch (err) {
     console.error('Blad czyszczenia tokenow:', err.message);

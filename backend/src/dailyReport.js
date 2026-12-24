@@ -1,5 +1,6 @@
 import db from './db.js';
 import nodemailer from 'nodemailer';
+import { escapeHtml } from './mailer.js';
 
 function appInfo() {
   return process.env.CLASS_NAME && process.env.SCHOOL_NAME
@@ -127,7 +128,7 @@ export async function sendDailyReport() {
       html += `<h3 style="color:#e67e22;margin:20px 0 8px">⚠️ Podejrzane IP (≥3 różne loginy)</h3><table style="width:100%;border-collapse:collapse;font-size:13px;">
         <tr style="background:#f8f9fa"><th style="text-align:left;padding:6px 8px;">IP</th><th style="padding:6px 8px;">Różnych loginów</th><th style="padding:6px 8px;">Prób</th></tr>`;
       for (const r of podejrzane.rows) {
-        html += `<tr><td style="padding:6px 8px;border-top:1px solid #eee;font-family:monospace">${r.ip}</td>
+        html += `<tr><td style="padding:6px 8px;border-top:1px solid #eee;font-family:monospace">${escapeHtml(r.ip)}</td>
           <td style="text-align:center;padding:6px 8px;border-top:1px solid #eee">${r.rozne_loginy}</td>
           <td style="text-align:center;padding:6px 8px;border-top:1px solid #eee">${r.prob}</td></tr>`;
       }
@@ -140,9 +141,9 @@ export async function sendDailyReport() {
         <tr style="background:#f8f9fa"><th style="text-align:left;padding:6px 8px;">Użytkownik</th><th style="padding:6px 8px;">Godzina</th><th style="padding:6px 8px;">IP</th></tr>`;
       for (const r of aktywnosc.rows) {
         const czas = new Date(r.created_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' });
-        html += `<tr><td style="padding:6px 8px;border-top:1px solid #eee">${r.login || '—'}</td>
+        html += `<tr><td style="padding:6px 8px;border-top:1px solid #eee">${escapeHtml(r.login || '—')}</td>
           <td style="text-align:center;padding:6px 8px;border-top:1px solid #eee">${czas}</td>
-          <td style="font-family:monospace;padding:6px 8px;border-top:1px solid #eee">${r.ip || '—'}</td></tr>`;
+          <td style="font-family:monospace;padding:6px 8px;border-top:1px solid #eee">${escapeHtml(r.ip || '—')}</td></tr>`;
       }
       html += '</table>';
     }

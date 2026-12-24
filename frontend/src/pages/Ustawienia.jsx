@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { api, getMailingConfig, getMe, updateMeSms, getPushVapidKey, getPushStatus, pushSubscribe, pushUnsubscribe, pushTest, getPowiadomieniaAdmin, savePowiadomieniaAdmin, wyslijRaportDzienny } from '../api.js';
+import { api, getAppConfig, getMe, updateMeSms, getPushVapidKey, getPushStatus, pushSubscribe, pushUnsubscribe, pushTest, getPowiadomieniaAdmin, savePowiadomieniaAdmin, wyslijRaportDzienny } from '../api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 
 // ── Sekcja: zmiana hasła ──────────────────────────────────────────────────────
@@ -12,7 +12,7 @@ function ZmianaHasla() {
   const submit = async (e) => {
     e.preventDefault();
     if (form.nowe_haslo !== form.nowe_haslo2) { setStatus('error'); setMsg('Hasła nie są identyczne'); return; }
-    if (form.nowe_haslo.length < 8) { setStatus('error'); setMsg('Hasło min. 8 znaków'); return; }
+    if (form.nowe_haslo.length < 12) { setStatus('error'); setMsg('Hasło min. 12 znaków'); return; }
     setLoading(true); setStatus(''); setMsg('');
     try {
       await api.zmienHaslo({ stare_haslo: form.stare_haslo, nowe_haslo: form.nowe_haslo });
@@ -256,7 +256,7 @@ function SmsSekcja() {
   const [msg, setMsg] = useState('');
 
   useEffect(() => {
-    Promise.all([getMailingConfig(), getMe()])
+    Promise.all([getAppConfig(), getMe()])
       .then(([cfg, meData]) => {
         setSmsAvail(cfg.sms_enabled);
         setMe(meData);
@@ -450,7 +450,7 @@ function PowiadomieniaSekcja() {
     <div className="bg-white dark:bg-gray-800 rounded-2xl border border-sage-100 dark:border-gray-700 p-6">
       <h2 className="font-display font-700 text-ink dark:text-gray-100 mb-1">🔔 Powiadomienia email (admin)</h2>
       <p className="font-body text-sm text-sage-600 dark:text-sage-400 mb-4">
-        Wybierz o czym chcesz być informowany mailem na <span className="font-500">{process.env.ADMIN_EMAIL || 'ADMIN_EMAIL'}</span>.
+        Wybierz o czym chcesz być informowany mailem (adres ustawia <span className="font-500">ADMIN_EMAIL</span> w konfiguracji serwera).
       </p>
       {msg && (
         <div className="font-body text-sm px-4 py-2.5 rounded-xl mb-4 bg-sage-50 text-sage-700 dark:bg-gray-700 dark:text-sage-300">{msg}</div>

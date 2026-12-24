@@ -90,7 +90,7 @@ export default function Mailing() {
         const kanaly = [];
         if (emailIds.length) kanaly.push('email');
         if (smsIds.length) kanaly.push('sms');
-        const r = await sendMailingZaleglosci(allIds, kanaly, emailIds, smsIds);
+        const r = await sendMailingZaleglosci(allIds, kanaly, emailIds, smsIds, wymuszone.length > 0);
         wyslano = r.wyslano || 0;
         wyslano_sms = r.wyslano_sms || 0;
         bledy = r.bledy || [];

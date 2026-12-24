@@ -1,58 +1,25 @@
-import { Router } from 'express';
+import express, { Router } from 'express';
 import fs from 'fs';
 import path from 'path';
-import { runBackup } from '../scheduler.js';
-
-const BACKUP_DIR = '/app/backups';
-import { validateFile } from '../filecheck.js';
+import { runBackup, generateBackup, BACKUP_DIR } from '../scheduler.js';
 import db from '../db.js';
 import { requireAdmin, requireStepUp } from '../middleware/auth.js';
 import { sendAdminAlert } from '../mailer.js';
 import { getIP } from '../logger.js';
 import { encryptBackup, decryptBackup } from '../crypto.js';
-import { encryptField, hmacField, decryptField } from '../fieldCrypto.js';
+import { encryptField, hmacField } from '../fieldCrypto.js';
 
 const router = Router();
+
+// Backup zawiera załączniki (base64, a po szyfrowaniu base64 dwukrotnie), więc przekracza
+// ogólny limit JSON. Limit musi odpowiadać client_max_body_size w frontend/nginx.conf.
+export const RESTORE_PATHS = ['/api/backup/restore', '/api/backup/skladka/restore'];
+const duzyJson = express.json({ limit: '100mb' });
 
 // GET /backup
 router.get('/', requireAdmin, requireStepUp, async (req, res) => {
   try {
-    const [ucznowie, skladki, skladkaUcznowie, wplaty, wyplatyRaw, uzytkownicy, wyplatyZalaczniki, adminPowiadomienia, blokady] = await Promise.all([
-      db.query('SELECT * FROM ucznowie ORDER BY created_at'),
-      db.query('SELECT * FROM skladki ORDER BY created_at'),
-      db.query('SELECT * FROM skladka_ucznowie'),
-      db.query('SELECT * FROM wplaty ORDER BY created_at'),
-      db.query('SELECT id, skladka_id, kwota, opis, data, created_at FROM wyplaty ORDER BY created_at'),
-      db.query('SELECT id, login, haslo_hash, imie, nazwisko, rola, email_enc, email_hmac, telefon_enc, sms_powiadomienia, pomijaj_hibp, hibp_wycieklo, hibp_sprawdzono_at, hibp_dismissed_at, haslo_slabe, haslo_slabe_dismissed_at, uczen_id, mfa_secret, mfa_enabled, mfa_backup_codes, mfa_wymuszone, force_password_change, awaiting_password_reset, sessions_invalidated_at, created_at FROM uzytkownicy ORDER BY created_at'),
-      db.query(`SELECT id, wyplata_id, nazwa, typ, encode(dane, 'base64') AS dane_b64, created_at FROM wyplaty_zalaczniki ORDER BY created_at`),
-      db.query('SELECT uzytkownik_id, login_fail, login_blocked, mfa_fail, captcha_fail, reset_hasla, masowy_mailing, restore_backup, hibp_wyciekle, raport_dzienny, honeypot, podejrzane_zapytania, backup_nieautoryzowany FROM admin_powiadomienia'),
-      db.query('SELECT typ, wartosc, powod, zablokowany_do FROM blokady'),
-    ]);
-
-    const wyplaty = wyplatyRaw.rows;
-
-    const backup = {
-      version: 1,
-      exported_at: new Date().toISOString(),
-      data: {
-        ucznowie: ucznowie.rows,
-        skladki: skladki.rows,
-        skladka_ucznowie: skladkaUcznowie.rows,
-        wplaty: wplaty.rows,
-        wyplaty,
-        uzytkownicy: uzytkownicy.rows.map(u => ({
-          ...u,
-          email: decryptField(u.email_enc),
-          telefon: decryptField(u.telefon_enc),
-          // Nie eksportuj zaszyfrowanych kolumn — backup ma plaintext
-          email_enc: undefined, email_hmac: undefined, telefon_enc: undefined,
-        })),
-        wyplaty_zalaczniki: wyplatyZalaczniki.rows,
-        admin_powiadomienia: adminPowiadomienia.rows,
-        blokady: blokady.rows,
-      },
-    };
-
+    const backup = await generateBackup();
     const encrypted = encryptBackup(JSON.stringify(backup));
     const output = encrypted ?? backup; // null = brak klucza = plaintext
     res.setHeader('Content-Type', 'application/json');
@@ -65,10 +32,10 @@ router.get('/', requireAdmin, requireStepUp, async (req, res) => {
 });
 
 // POST /backup/restore
-router.post('/restore', requireAdmin, requireStepUp, async (req, res) => {
+router.post('/restore', requireAdmin, requireStepUp, duzyJson, async (req, res) => {
   const client = await db.connect();
   try {
-    let payload = req.body;
+    let payload = req.body ?? {};
 
     // Jeśli backup jest zaszyfrowany — odszyfruj
     if (payload.encrypted === true) {
@@ -207,8 +174,21 @@ router.post('/restore', requireAdmin, requireStepUp, async (req, res) => {
       );
     }
 
+    // Aktywne blokady — poza tymi, które odcięłyby admina wykonującego odtwarzanie
+    for (const b of (payload.data.blokady || [])) {
+      if (b.wartosc === getIP(req) || b.wartosc === req.user.login) continue;
+      if (b.zablokowany_do && new Date(b.zablokowany_do) < new Date()) continue;
+      await client.query(
+        `INSERT INTO blokady (typ, wartosc, powod, zablokowany_do) VALUES ($1,$2,$3,$4)
+         ON CONFLICT (typ, wartosc) DO NOTHING`,
+        [b.typ, b.wartosc, b.powod, b.zablokowany_do]
+      );
+    }
 
     await client.query('COMMIT');
+    sendAdminAlert(req.user.login, getIP(req), [{
+      typ: 'Backup z dnia', wartosc: payload.exported_at || 'nieznana data',
+    }], 'restore_backup');
     res.json({ ok: true, message: 'Backup wgrany pomyślnie' });
   } catch (err) {
     await client.query('ROLLBACK');
@@ -269,8 +249,6 @@ router.post('/auto/run', requireAdmin, requireStepUp, async (req, res) => {
   }
 });
 
-export default router;
-
 // GET /backup/skladka/:id — eksport pojedynczej składki
 router.get('/skladka/:id', requireAdmin, requireStepUp, async (req, res) => {
   const { id } = req.params;
@@ -307,8 +285,6 @@ router.get('/skladka/:id', requireAdmin, requireStepUp, async (req, res) => {
         wplaty: wplaty.rows,
         wyplaty,
         wyplaty_zalaczniki: wyplatyZalaczniki.rows,
-        admin_powiadomienia: adminPowiadomienia.rows,
-        blokady: blokady.rows,
       },
     };
 
@@ -322,10 +298,10 @@ router.get('/skladka/:id', requireAdmin, requireStepUp, async (req, res) => {
 });
 
 // POST /backup/skladka/restore — import składki
-router.post('/skladka/restore', requireAdmin, requireStepUp, async (req, res) => {
+router.post('/skladka/restore', requireAdmin, requireStepUp, duzyJson, async (req, res) => {
   const client = await db.connect();
   try {
-    const payload = req.body;
+    const payload = req.body ?? {};
     if (payload.version !== 1 || payload.type !== 'skladka') {
       return res.status(400).json({ error: 'Nieprawidłowy format backupu składki' });
     }
@@ -333,21 +309,21 @@ router.post('/skladka/restore', requireAdmin, requireStepUp, async (req, res) =>
 
     await client.query('BEGIN');
 
-    // Wstaw składkę (nowe UUID aby uniknąć konfliktów)
+    // Wstaw składkę (z oryginalnym ID; istniejącej tylko odświeża nazwę)
     const newSkladka = await client.query(
-      `INSERT INTO skladki (id, nazwa, kwota_na_osobe, termin, opis, status, created_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)
+      `INSERT INTO skladki (id, nazwa, kwota_na_osobe, termin, opis, status, created_at, kolejnosc)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
        ON CONFLICT (id) DO UPDATE SET nazwa=EXCLUDED.nazwa
        RETURNING id`,
-      [skladka.id, skladka.nazwa, skladka.kwota_na_osobe, skladka.termin, skladka.opis, skladka.status, skladka.created_at]
+      [skladka.id, skladka.nazwa, skladka.kwota_na_osobe, skladka.termin, skladka.opis, skladka.status, skladka.created_at, skladka.kolejnosc || 0]
     );
     const skladkaId = newSkladka.rows[0].id;
 
     // Wstaw uczniów (ON CONFLICT DO NOTHING — mogą już istnieć)
     for (const u of ucznowie) {
       await client.query(
-        'INSERT INTO ucznowie (id, imie, nazwisko, created_at) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING',
-        [u.id, u.imie, u.nazwisko, u.created_at]
+        'INSERT INTO ucznowie (id, imie, nazwisko, created_at, aktywny) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING',
+        [u.id, u.imie, u.nazwisko, u.created_at, u.aktywny !== false]
       );
     }
 
@@ -398,3 +374,5 @@ router.post('/skladka/restore', requireAdmin, requireStepUp, async (req, res) =>
     client.release();
   }
 });
+
+export default router;

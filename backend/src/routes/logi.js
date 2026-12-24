@@ -127,9 +127,8 @@ router.get('/export', requireAdmin, async (req, res) => {
   const { od, do: doDate } = req.query;
   const where = ['1=1'];
   const params = [];
-  let p = 1;
-  if (od) { where.push(`l.created_at >= $${p++}`); params.push(od); }
-  if (doDate) { where.push(`l.created_at <= $${p++}`); params.push(doDate + 'T23:59:59'); }
+  if (od) { params.push(od); where.push(`l.created_at >= $${params.length}`); }
+  if (doDate) { params.push(doDate + 'T23:59:59'); where.push(`l.created_at <= $${params.length}`); }
 
   try {
     const result = await db.query(
