@@ -162,6 +162,7 @@ CREATE TABLE IF NOT EXISTS admin_powiadomienia (
   raport_dzienny BOOLEAN NOT NULL DEFAULT FALSE,
   honeypot BOOLEAN NOT NULL DEFAULT TRUE,
   podejrzane_zapytania BOOLEAN NOT NULL DEFAULT TRUE,
+  backup_nieautoryzowany BOOLEAN NOT NULL DEFAULT TRUE,
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 

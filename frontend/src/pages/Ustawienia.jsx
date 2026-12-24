@@ -422,6 +422,7 @@ function PowiadomieniaSekcja() {
     { key: 'raport_dzienny', label: 'Dzienny raport bezpieczeństwa i aktywności (wysyłany o 7:00)' },
     { key: 'honeypot', label: '🍯 Trafienie w honeypot (skanowanie endpointów) — IP jest blokowane automatycznie' },
     { key: 'podejrzane_zapytania', label: '🚫 Automatyczna blokada IP po serii podejrzanych zapytań (404/401/403)' },
+    { key: 'backup_nieautoryzowany', label: '🔒 Próba pobrania / odtworzenia backupu przez osobę bez uprawnień admina' },
   ];
 
   useEffect(() => {

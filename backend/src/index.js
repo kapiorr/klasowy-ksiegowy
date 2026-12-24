@@ -26,7 +26,7 @@ import { captchaImage } from './captcha.js';
 import { PASSWORD_REQUIREMENTS_TEXT } from './passwordPolicy.js';
 import { encryptField, hmacField } from './fieldCrypto.js';
 import powiadomieniaRouter from './routes/powiadomienia.js';
-import { suspiciousTracker, autoBlockIp, cleanPath, HONEYPOT_BLOCK_HOURS } from './suspicious.js';
+import { suspiciousTracker, backupGuard, autoBlockIp, cleanPath, HONEYPOT_BLOCK_HOURS } from './suspicious.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -186,7 +186,7 @@ app.use('/api/uzytkownicy', uzytkownicyRouter);
 app.use('/api/skladki', skladkiRouter);
 app.use('/api/wplaty', wplatyRouter);
 app.use('/api/wyplaty', wyplatyRouter);
-app.use('/api/backup', backupRouter);
+app.use('/api/backup', backupGuard, backupRouter);
 app.use('/api/logi', logiRouter);
 app.use('/api/statystyki', statystykiRouter);
 app.use('/api/raport', raportRouter);
@@ -286,6 +286,7 @@ async function migrate() {
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS raport_dzienny BOOLEAN NOT NULL DEFAULT FALSE`,
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS honeypot BOOLEAN NOT NULL DEFAULT TRUE`,
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS podejrzane_zapytania BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS backup_nieautoryzowany BOOLEAN NOT NULL DEFAULT TRUE`,
     `CREATE TABLE IF NOT EXISTS hibp_logi (
        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
        wycieklo BOOLEAN NOT NULL,

@@ -1,3 +1,4 @@
+import jwt from 'jsonwebtoken';
 import db from './db.js';
 import { log, getIP } from './logger.js';
 import { sendAdminAlert } from './mailer.js';
@@ -122,4 +123,63 @@ export function suspiciousTracker(req, res, next) {
     } catch { /* tracker nigdy nie może zepsuć odpowiedzi */ }
   });
   next();
+}
+
+// ── Strażnik endpointów backupu ──────────────────────────────────────────────
+// Backup (pobranie, odtworzenie, uruchomienie) jest tylko dla admina. Każda inna próba
+// jest logowana i zgłaszana mailem; właściwe odrzucenie (401/403) robi dalej requireAdmin.
+// Blokada IP tylko, gdy ZALOGOWANY nie-admin wywoła akcję zapisującą (POST, np. restore):
+// UI backupu dla niego nie istnieje, więc to celowa próba. Brak tokenu nie blokuje,
+// bo może to być admin z wygasłą sesją.
+const backupAlertDedup = new Map(); // "ip|login" -> timestamp
+const BACKUP_ALERT_EVERY_MS = 10 * 60 * 1000;
+
+export function backupGuard(req, res, next) {
+  let login = null;
+  let rola = null;
+  let tokenOk = false;
+  try {
+    const header = req.headers.authorization;
+    const token = req.cookies?.token || (header?.startsWith('Bearer ') ? header.slice(7) : null);
+    if (token) {
+      const d = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+      login = d.login || null;
+      rola = d.rola || null;
+      tokenOk = true;
+    }
+  } catch { /* nieważny / wygasły token */ }
+
+  if (tokenOk && rola === 'admin') return next();
+
+  const ip = getIP(req);
+  const zasob = `${req.method} ${cleanPath((req.originalUrl || '').split('?')[0])}`;
+  const kto = tokenOk ? `zalogowany użytkownik z rolą „${cleanPath(rola, 30)}”` : 'brak ważnego tokenu (niezalogowany lub wygasła sesja)';
+
+  log({
+    ip, login_proba: login, akcja: 'backup_nieautoryzowany', zasob, sukces: false,
+    szczegoly: `Próba dostępu do backupu bez uprawnień admina — ${kto}: ${zasob}`,
+  }).catch(() => {});
+
+  const now = Date.now();
+  const key = `${ip}|${login || ''}`;
+  const last = backupAlertDedup.get(key);
+  if (!last || now - last > BACKUP_ALERT_EVERY_MS) {
+    backupAlertDedup.set(key, now);
+    if (backupAlertDedup.size > 2000) {
+      for (const [k, t] of backupAlertDedup) if (now - t > BACKUP_ALERT_EVERY_MS) backupAlertDedup.delete(k);
+    }
+    sendAdminAlert(login, ip, [
+      { typ: 'Żądanie', wartosc: zasob },
+      { typ: 'Kto', wartosc: kto },
+    ], 'backup_nieautoryzowany').catch(() => {});
+  }
+
+  if (tokenOk && req.method === 'POST') {
+    autoBlockIp({
+      ip, login, zasob,
+      powod: `Próba odtworzenia/uruchomienia backupu bez uprawnień admina (${zasob})`,
+      godziny: HONEYPOT_BLOCK_HOURS,
+    }).catch(() => {});
+  }
+  next(); // requireAdmin zwróci 401/403
 }

@@ -291,12 +291,13 @@ export default function Skladki() {
                       className={`text-xs font-body underline leading-none ${STATUS_NEXT[s.status]?.cls || ''}`}>
                       {STATUS_NEXT[s.status]?.label}
                     </button>
+                    {user?.rola === 'admin' && <>
                     <span className="text-sage-200">·</span>
                     <button
                       onClick={() => downloadSkladkaBackup(s.id, s.nazwa)}
                       className="text-xs font-body text-sage-600 hover:text-sage-700 underline leading-none">
                       Backup
-                    </button>
+                    </button></>}
                     <span className="text-sage-200">·</span>
                     <button
                       onClick={() => handleDelete(s.id)}
