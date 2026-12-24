@@ -3,10 +3,10 @@ import crypto from 'crypto';
 import { log, getIP, isBlocked, checkFailedLogins } from '../logger.js';
 import { sendAdminAlert } from '../mailer.js';
 import jwt from 'jsonwebtoken';
-import { generateSecret, generate, verify as verifyTotp, generateURI } from 'otplib';
+import { generateSecret, generateURI } from 'otplib';
 import qrcode from 'qrcode';
 import db from '../db.js';
-import { hashHaslo, verifyHaslo, generateResetToken, hashResetToken } from '../crypto.js';
+import { hashHaslo, verifyHaslo, generateResetToken, hashResetToken, verifyTotpCode } from '../crypto.js';
 import { walidujHasloHIBP, sprawdzHIBP } from '../hibp.js';
 import { hmacField, decryptField, encryptField } from '../fieldCrypto.js';
 import { walidujSilnoscHasla, PASSWORD_REQUIREMENTS_TEXT } from '../passwordPolicy.js';
@@ -84,7 +84,7 @@ router.post('/login', async (req, res) => {
       }
       const { decryptMfaSecret, verifyBackupCode } = await import('../crypto.js');
       const secret = decryptMfaSecret(user.mfa_secret);
-      const validTotp = verifyTotp({ secret, token: mfa_kod });
+      const validTotp = verifyTotpCode(secret, mfa_kod);
 
       if (!validTotp) {
         const codes = user.mfa_backup_codes || [];
@@ -364,7 +364,7 @@ router.post('/mfa/aktywuj', requireAuth, async (req, res) => {
     if (!user?.mfa_secret) return res.status(400).json({ error: 'Najpierw wygeneruj QR kod' });
 
     const secret = decryptMfaSecret(user.mfa_secret);
-    const valid = verifyTotp({ secret, token: kod });
+    const valid = verifyTotpCode(secret, kod);
     if (!valid) return res.status(400).json({ error: 'Nieprawidłowy kod — spróbuj ponownie' });
 
     // Generuj 8 backup codes

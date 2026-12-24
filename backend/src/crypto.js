@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import argon2 from 'argon2';
+import { verifySync } from 'otplib';
 
 // ── Argon2 (hasła użytkowników) ──────────────────────────────────────────────
 const PEPPER = () => {
@@ -105,4 +106,18 @@ export function generateResetToken() {
 
 export function hashResetToken(raw) {
   return crypto.createHash('sha256').update(raw).digest('hex');
+}
+
+// ── TOTP ─────────────────────────────────────────────────────────────────────
+// UWAGA: w otplib 13 funkcja verify() jest ASYNCHRONICZNA (zwraca Promise, który jest
+// zawsze "prawdziwy"), więc użycie jej jak boolean omijało weryfikację MFA. Tu używamy
+// verifySync i zawsze zwracamy zwykły boolean. Kody inne niż 6-cyfrowe (np. kody
+// zapasowe) powodują wyjątek w bibliotece — traktujemy je jako "to nie TOTP".
+// Tolerancja ±30 s na rozjazd zegara.
+export function verifyTotpCode(secret, token) {
+  try {
+    return verifySync({ secret, token: String(token ?? '').trim(), epochTolerance: 30 }).valid === true;
+  } catch {
+    return false;
+  }
 }
