@@ -86,6 +86,13 @@ test('rodzic widzi tylko wpłaty swojego dziecka i ogólne', async () => {
   assert.equal(k.json.length, 3);
 });
 
+test('rodzic dostaje z listy uczniów tylko własne dziecko', async () => {
+  const r = await api('GET', '/ucznowie?wszyscy=1', { token: rodzic.token });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.map(u => u.id), [ala.id]);
+  assert.ok((await api('GET', '/ucznowie', { token: ksiegowy.token })).json.length >= 2);
+});
+
 test('zmiana ucznia działa od razu mimo starego tokenu', async () => {
   const p = await konto('przepiety', 'podglad', ala.id);
   await sql('UPDATE uzytkownicy SET uczen_id=$1 WHERE id=$2', [bob.id, p.id]);

@@ -31,7 +31,12 @@ function przypiszDoAktywnychSkladek(client, uczenIds) {
 router.get('/', requireAuth, async (req, res) => {
   try {
     // Domyślnie tylko aktywni; ?wszyscy=1 zwraca wszystkich
-    const where = req.query.wszyscy === '1' && req.user.rola !== 'podglad' ? '' : 'WHERE aktywny = TRUE';
+    // Rodzic (podglad) widzi tylko własne dziecko, nie listę całej klasy
+    if (req.user.rola === 'podglad') {
+      const own = await db.query('SELECT * FROM ucznowie WHERE id=$1', [req.user.uczen_id]);
+      return res.json(own.rows);
+    }
+    const where = req.query.wszyscy === '1' ? '' : 'WHERE aktywny = TRUE';
     const result = await db.query(`SELECT * FROM ucznowie ${where} ORDER BY nazwisko, imie`);
     res.json(result.rows);
   } catch (err) {
