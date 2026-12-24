@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 import { mailingLimiter } from './limiters.js';
 import cookieParser from 'cookie-parser';
 import jwt from 'jsonwebtoken';
