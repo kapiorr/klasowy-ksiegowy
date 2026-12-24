@@ -6,7 +6,7 @@ import { runBackup } from '../scheduler.js';
 const BACKUP_DIR = '/app/backups';
 import { validateFile } from '../filecheck.js';
 import db from '../db.js';
-import { requireAdmin } from '../middleware/auth.js';
+import { requireAdmin, requireStepUp } from '../middleware/auth.js';
 import { sendAdminAlert } from '../mailer.js';
 import { getIP } from '../logger.js';
 import { encryptBackup, decryptBackup } from '../crypto.js';
@@ -15,7 +15,7 @@ import { encryptField, hmacField, decryptField } from '../fieldCrypto.js';
 const router = Router();
 
 // GET /backup
-router.get('/', requireAdmin, async (req, res) => {
+router.get('/', requireAdmin, requireStepUp, async (req, res) => {
   try {
     const [ucznowie, skladki, skladkaUcznowie, wplaty, wyplatyRaw, uzytkownicy, wyplatyZalaczniki, adminPowiadomienia, blokady] = await Promise.all([
       db.query('SELECT * FROM ucznowie ORDER BY created_at'),
@@ -65,7 +65,7 @@ router.get('/', requireAdmin, async (req, res) => {
 });
 
 // POST /backup/restore
-router.post('/restore', requireAdmin, async (req, res) => {
+router.post('/restore', requireAdmin, requireStepUp, async (req, res) => {
   const client = await db.connect();
   try {
     let payload = req.body;
@@ -248,7 +248,7 @@ router.get('/auto', requireAdmin, (req, res) => {
 });
 
 // GET /backup/auto/:nazwa — pobierz konkretny backup
-router.get('/auto/:nazwa', requireAdmin, (req, res) => {
+router.get('/auto/:nazwa', requireAdmin, requireStepUp, (req, res) => {
   const nazwa = path.basename(req.params.nazwa); // zabezpieczenie przed path traversal
   const filepath = path.join(BACKUP_DIR, nazwa);
   if (!fs.existsSync(filepath) || !nazwa.startsWith('backup-') || !nazwa.endsWith('.json')) {
@@ -260,7 +260,7 @@ router.get('/auto/:nazwa', requireAdmin, (req, res) => {
 });
 
 // POST /backup/auto/run — uruchom backup ręcznie
-router.post('/auto/run', requireAdmin, async (req, res) => {
+router.post('/auto/run', requireAdmin, requireStepUp, async (req, res) => {
   try {
     await runBackup();
     res.json({ ok: true });
@@ -272,7 +272,7 @@ router.post('/auto/run', requireAdmin, async (req, res) => {
 export default router;
 
 // GET /backup/skladka/:id — eksport pojedynczej składki
-router.get('/skladka/:id', requireAdmin, async (req, res) => {
+router.get('/skladka/:id', requireAdmin, requireStepUp, async (req, res) => {
   const { id } = req.params;
   try {
     const [skladka, skladkaUcznowie, wplaty, wyplatyRaw, wyplatyZalaczniki] = await Promise.all([
@@ -322,7 +322,7 @@ router.get('/skladka/:id', requireAdmin, async (req, res) => {
 });
 
 // POST /backup/skladka/restore — import składki
-router.post('/skladka/restore', requireAdmin, async (req, res) => {
+router.post('/skladka/restore', requireAdmin, requireStepUp, async (req, res) => {
   const client = await db.connect();
   try {
     const payload = req.body;

@@ -12,6 +12,8 @@ export function requireAuth(req, res, next) {
   }
   try {
     const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    // Token potwierdzenia (step-up) nie jest tokenem sesji
+    if (decoded.purpose) return res.status(401).json({ error: 'Nieprawidłowy token' });
 
     // Sprawdź czy sesja nie została unieważniona (np. po wysłaniu linku reset)
     db.query(
@@ -63,5 +65,31 @@ export function requireKsiegowyOrPelny(req, res, next) {
       return res.status(403).json({ error: 'Brak uprawnień' });
     }
     next();
+  });
+}
+
+// ── Ponowne potwierdzenie tożsamości (step-up) ────────────────────────────────
+// Groźne akcje (restore/pobranie backupu, usuwanie, zmiana ról) wymagają świeżego
+// potwierdzenia hasłem (+ MFA, jeśli włączone). Potwierdzenie to krótkotrwałe ciasteczko
+// httpOnly wystawiane przez POST /api/auth/potwierdz, ważne STEP_UP_MINUTES minut.
+export const STEP_UP_MINUTES = parseInt(process.env.STEP_UP_MINUTES, 10) || 5;
+
+export function hasStepUp(req) {
+  try {
+    const t = req.cookies?.step_up;
+    if (!t || !req.user) return false;
+    const d = jwt.verify(t, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+    return d.purpose === 'step-up' && d.id === req.user.id;
+  } catch {
+    return false;
+  }
+}
+
+// Używać PO requireAuth/requireAdmin/requireKsiegowy (potrzebuje req.user)
+export function requireStepUp(req, res, next) {
+  if (hasStepUp(req)) return next();
+  return res.status(403).json({
+    error: 'Ta akcja wymaga ponownego potwierdzenia tożsamości',
+    step_up_required: true,
   });
 }

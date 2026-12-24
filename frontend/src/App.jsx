@@ -15,6 +15,7 @@ import Statystyki from './pages/Statystyki.jsx';
 import Mailing from './pages/Mailing.jsx';
 import Zablokowany from './pages/Zablokowany.jsx';
 import { DialogProvider } from './components/Dialog.jsx';
+import StepUpModal from './components/StepUpModal.jsx';
 
 function Protected({ children, onlyAdmin = false, onlyKsiegowy = false, onlyKsiegowyOrPelny = false }) {
   const { user, loading } = useAuth();
@@ -30,6 +31,7 @@ export default function App() {
   return (
     <DialogProvider>
     <AuthProvider>
+      <StepUpModal />
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />

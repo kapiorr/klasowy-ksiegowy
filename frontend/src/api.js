@@ -1,3 +1,5 @@
+import { requestStepUp, fetchWithStepUp } from './stepUp.js';
+
 const BASE = '';
 
 function handleUnauthorized() {
@@ -37,6 +39,11 @@ export async function request(path, options = {}) {
     }
     if (body.awaiting_reset) {
       return body; // przekaż do wywołującego
+    }
+    if (body.step_up_required) {
+      // Wrażliwa akcja — poproś o hasło/MFA i powtórz żądanie
+      if (await requestStepUp()) return request(path, options);
+      throw new Error('Anulowano potwierdzenie tożsamości');
     }
     throw new Error(body.error || 'Brak uprawnień');
   }
@@ -187,7 +194,7 @@ export const downloadUzytkownicyCsv = async () => {
 
 export const downloadSkladkaBackup = async (id, nazwa) => {
   const token = localStorage.getItem('token');
-  const res = await fetch(`/api/backup/skladka/${id}`, {
+  const res = await fetchWithStepUp(`/api/backup/skladka/${id}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   if (!res.ok) throw new Error('Błąd eksportu');
@@ -203,7 +210,7 @@ export const downloadSkladkaBackup = async (id, nazwa) => {
 export const uploadSkladkaBackup = async (file) => {
   const token = localStorage.getItem('token');
   const text = await file.text();
-  const res = await fetch('/api/backup/skladka/restore', {
+  const res = await fetchWithStepUp('/api/backup/skladka/restore', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: text,
@@ -234,7 +241,7 @@ export const getAutoBackups = () => {
 
 export const downloadAutoBackup = async (nazwa) => {
   const token = localStorage.getItem('token');
-  const res = await fetch(`/api/backup/auto/${nazwa}`, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetchWithStepUp(`/api/backup/auto/${nazwa}`, { headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error('Błąd pobierania');
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -245,14 +252,14 @@ export const downloadAutoBackup = async (nazwa) => {
 
 export const runAutoBackup = async () => {
   const token = localStorage.getItem('token');
-  const res = await fetch('/api/backup/auto/run', { credentials: 'include', method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetchWithStepUp('/api/backup/auto/run', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
   if (!res.ok) throw new Error('Błąd backupu');
   return res.json();
 };
 
 export const downloadBackup = async () => {
   const token = localStorage.getItem('token');
-  const res = await fetch('/api/backup', { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetchWithStepUp('/api/backup', { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 401) { handleUnauthorized(); return; }
   if (!res.ok) throw new Error('Błąd eksportu');
   const blob = await res.blob();
@@ -267,7 +274,7 @@ export const downloadBackup = async () => {
 export const uploadBackup = async (file) => {
   const token = localStorage.getItem('token');
   const text = await file.text();
-  const res = await fetch('/api/backup/restore', {
+  const res = await fetchWithStepUp('/api/backup/restore', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: text,

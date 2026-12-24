@@ -12,7 +12,7 @@ import { hmacField, decryptField, encryptField } from '../fieldCrypto.js';
 import { walidujSilnoscHasla, PASSWORD_REQUIREMENTS_TEXT } from '../passwordPolicy.js';
 import { requireCaptcha } from '../captcha.js';
 import { sendResetEmail } from '../mailer.js';
-import { requireAuth } from '../middleware/auth.js';
+import { requireAuth, STEP_UP_MINUTES } from '../middleware/auth.js';
 import { resetLimiter } from '../limiters.js';
 
 const router = Router();
@@ -27,6 +27,71 @@ function jwtExpiry(req) {
   // Desktop: 1 godzina
   return isMobile(req) ? '30d' : '1h';
 }
+
+// ── Ponowne potwierdzenie tożsamości (step-up) ────────────────────────────────
+// Zwraca { mfa_required: true }, gdy konto ma MFA, a kod nie został podany.
+router.post('/potwierdz', requireAuth, async (req, res) => {
+  const { haslo, mfa_kod } = req.body || {};
+  const ip = getIP(req);
+  try {
+    if (!haslo || typeof haslo !== 'string') {
+      return res.status(400).json({ error: 'Podaj hasło' });
+    }
+    const ur = await db.query('SELECT * FROM uzytkownicy WHERE id=$1', [req.user.id]);
+    const user = ur.rows[0];
+    if (!user) return res.status(401).json({ error: 'Konto nie istnieje' });
+
+    const blokady = await isBlocked(user.login, ip);
+    if (blokady.length > 0) {
+      return res.status(403).json({ blocked: true, error: 'Konto lub adres IP jest zablokowany' });
+    }
+
+    // Błędy liczą się jak nieudane logowania (te same progi i blokady)
+    const fail = async (szczegoly) => {
+      await log({ uzytkownik_id: user.id, login_proba: user.login, ip, akcja: 'login_fail', sukces: false, szczegoly });
+      const nowe = await checkFailedLogins(user.login, ip);
+      if (nowe.length > 0) await sendAdminAlert(user.login, ip, nowe, 'login_blocked');
+    };
+
+    const valid = await verifyHaslo(haslo, user.haslo_hash);
+    if (!valid) {
+      await fail('Złe hasło (potwierdzenie tożsamości)');
+      return res.status(400).json({ error: 'Nieprawidłowe hasło' });
+    }
+
+    if (user.mfa_enabled) {
+      if (!mfa_kod) return res.status(200).json({ mfa_required: true });
+      const { decryptMfaSecret, verifyBackupCode } = await import('../crypto.js');
+      const secret = decryptMfaSecret(user.mfa_secret);
+      let ok = verifyTotpCode(secret, mfa_kod);
+      if (!ok) {
+        const codes = user.mfa_backup_codes || [];
+        let usedIdx = -1;
+        for (let i = 0; i < codes.length; i++) {
+          if (await verifyBackupCode(String(mfa_kod), codes[i])) { usedIdx = i; break; }
+        }
+        if (usedIdx === -1) {
+          await fail('Zły kod MFA (potwierdzenie tożsamości)');
+          return res.status(400).json({ error: 'Nieprawidłowy kod MFA', mfa_required: true });
+        }
+        const newCodes = codes.filter((_, i) => i !== usedIdx);
+        await db.query('UPDATE uzytkownicy SET mfa_backup_codes=$1 WHERE id=$2', [newCodes, user.id]);
+      }
+    }
+
+    const token = jwt.sign({ id: user.id, purpose: 'step-up' }, process.env.JWT_SECRET, { expiresIn: `${STEP_UP_MINUTES}m` });
+    res.cookie('step_up', token, {
+      httpOnly: true, secure: true, sameSite: 'strict',
+      maxAge: STEP_UP_MINUTES * 60 * 1000, path: '/api',
+    });
+    await log({ uzytkownik_id: user.id, login_proba: user.login, ip, akcja: 'step_up_ok', sukces: true,
+      szczegoly: 'Potwierdzenie tożsamości przed wrażliwą akcją' });
+    res.json({ ok: true, wazne_minut: STEP_UP_MINUTES });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: 'Błąd serwera' });
+  }
+});
 
 // ── Logowanie ─────────────────────────────────────────────────────────────────
 router.post('/login', async (req, res) => {

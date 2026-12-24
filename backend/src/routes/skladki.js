@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { validateBody } from '../validate.js';
 
 import db from '../db.js';
-import { requireAuth, requireKsiegowy } from '../middleware/auth.js';
+import { requireAuth, requireKsiegowy, requireStepUp } from '../middleware/auth.js';
 import { log, getIP } from '../logger.js';
 
 const router = Router();
@@ -190,7 +190,7 @@ router.patch('/:id/status', requireKsiegowy, async (req, res) => {
 });
 
 // DELETE /skladki/:id
-router.delete('/:id', requireKsiegowy, async (req, res) => {
+router.delete('/:id', requireKsiegowy, requireStepUp, async (req, res) => {
   try {
     const del = await db.query('SELECT nazwa, kwota_na_osobe FROM skladki WHERE id=$1', [req.params.id]);
     await db.query('DELETE FROM skladki WHERE id=$1', [req.params.id]);

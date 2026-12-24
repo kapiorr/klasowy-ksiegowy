@@ -55,6 +55,7 @@ const AKCJE_LABELS = {
   honeypot: '🍯 Honeypot!',
   auto_blokada_ip: '🚫 Automatyczna blokada IP',
   backup_nieautoryzowany: '🔒 Backup bez uprawnień!',
+  step_up_ok: '🔑 Potwierdzenie tożsamości',
   slabe_haslo: '⚠️ Słabe hasło',
   sesja_uniewaznienie: '⎋ Unieważnienie sesji',
   blokada_ip: '🚫 Ręczna blokada IP',
@@ -235,6 +236,7 @@ export default function Logi() {
                 <option value="honeypot">Honeypot</option>
                 <option value="auto_blokada_ip">Automatyczna blokada IP</option>
                 <option value="backup_nieautoryzowany">Backup bez uprawnień</option>
+                <option value="step_up_ok">Potwierdzenie tożsamości</option>
               </optgroup>
               <optgroup label="Backup">
                 <option value="export_backup">Eksport backup</option>

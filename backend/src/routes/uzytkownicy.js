@@ -4,7 +4,7 @@ import { hashHaslo } from '../crypto.js';
 import { walidujHasloHIBP } from '../hibp.js';
 import { encryptField, decryptField, hmacField } from '../fieldCrypto.js';
 import { walidujSilnoscHasla, PASSWORD_REQUIREMENTS_TEXT } from '../passwordPolicy.js';
-import { requireAuth, requireKsiegowy, requireAdmin } from '../middleware/auth.js';
+import { requireAuth, requireKsiegowy, requireAdmin, requireStepUp, hasStepUp } from '../middleware/auth.js';
 import { log, getIP } from '../logger.js';
 import { sendWelcome } from '../mailer.js';
 import crypto from 'crypto';
@@ -86,6 +86,10 @@ router.post('/', async (req, res) => {
       if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'Wymagana autoryzacja' });
       const decoded = jwt.verify(header.slice(7), process.env.JWT_SECRET);
       if (decoded.rola !== 'admin') return res.status(403).json({ error: 'Brak uprawnień — wymagana rola admin' });
+      // Tworzenie konta admina wymaga świeżego potwierdzenia tożsamości
+      if (rola === 'admin' && !hasStepUp({ cookies: req.cookies, user: { id: decoded.id } })) {
+        return res.status(403).json({ error: 'Ta akcja wymaga ponownego potwierdzenia tożsamości', step_up_required: true });
+      }
     }
 
     const haslo_hash = await hashHaslo(haslo);
@@ -198,6 +202,11 @@ router.patch('/:id', requireAdmin, async (req, res) => {
     const stary = await db.query('SELECT login, rola, email_enc, email_hmac, imie, nazwisko, telefon_enc, uczen_id, sms_powiadomienia, pomijaj_hibp FROM uzytkownicy WHERE id=$1', [req.params.id]);
     const staryRow = stary.rows[0];
 
+    // Zmiana roli wymaga świeżego potwierdzenia tożsamości
+    if (rola && staryRow && rola !== staryRow.rola && !hasStepUp(req)) {
+      return res.status(403).json({ error: 'Ta akcja wymaga ponownego potwierdzenia tożsamości', step_up_required: true });
+    }
+
     // Rola podglad wymaga przypisanego ucznia
     const nowaRola = rola || staryRow?.rola;
     const nowyUczenId = uczen_id !== undefined ? uczen_id : staryRow?.uczen_id;
@@ -285,7 +294,7 @@ router.patch('/:id', requireAdmin, async (req, res) => {
 });
 
 // PATCH /uzytkownicy/:id/reset-mfa — admin resetuje MFA użytkownika
-router.patch('/:id/reset-mfa', requireAdmin, async (req, res) => {
+router.patch('/:id/reset-mfa', requireAdmin, requireStepUp, async (req, res) => {
   if (req.params.id === req.user.id) {
     return res.status(400).json({ error: 'Nie możesz zresetować własnego MFA w ten sposób. Użyj Ustawień.' });
   }
@@ -336,7 +345,7 @@ router.patch('/:id/cofnij-wymuszenie-hasla', requireAdmin, async (req, res) => {
 });
 
 // DELETE /uzytkownicy/:id
-router.delete('/:id', requireAdmin, async (req, res) => {
+router.delete('/:id', requireAdmin, requireStepUp, async (req, res) => {
   if (req.params.id === req.user.id) {
     return res.status(400).json({ error: 'Nie możesz usunąć własnego konta' });
   }
@@ -354,7 +363,7 @@ router.delete('/:id', requireAdmin, async (req, res) => {
 
 // POST /uzytkownicy/import-csv
 // CSV: login;haslo;rola;email;imie;nazwisko;telefon;sms_powiadomienia
-router.post('/import-csv', requireAdmin, async (req, res) => {
+router.post('/import-csv', requireAdmin, requireStepUp, async (req, res) => {
   const { csv } = req.body;
   if (!csv) return res.status(400).json({ error: 'Brak danych CSV' });
 
