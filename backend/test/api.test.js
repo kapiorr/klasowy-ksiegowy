@@ -86,6 +86,33 @@ test('rodzic widzi tylko wpłaty swojego dziecka i ogólne', async () => {
   assert.equal(k.json.length, 3);
 });
 
+test('honeypot: blokada publicznego IP, opóźnienie (tarpit), prywatne IP bez blokady', async () => {
+  process.env.HONEYPOT_TARPIT_MS = '300';
+  try {
+    const ip = noweIp();
+    let t = Date.now();
+    let r = await api('POST', '/auth/register', { ip, body: {} });
+    assert.equal(r.status, 403);
+    assert.ok(Date.now() - t >= 140, 'honeypot powinien odpowiadać z opóźnieniem');
+    assert.equal((await sql(`SELECT 1 FROM blokady WHERE typ='ip' AND wartosc=$1`, [ip])).length, 1);
+    assert.equal((await sql(`SELECT 1 FROM logi WHERE akcja='honeypot' AND ip=$1`, [ip])).length, 1);
+    // zablokowany bot dalej pytający o pułapkę też czeka, ale prawdziwe trasy odrzucane są od razu
+    t = Date.now();
+    r = await api('GET', '/swagger.json', { ip });
+    assert.equal(r.status, 403); assert.equal(r.json.blocked, true);
+    assert.ok(Date.now() - t >= 140);
+    t = Date.now();
+    r = await api('GET', '/info', { ip });
+    assert.equal(r.json.blocked, true);
+    assert.ok(Date.now() - t < 140, 'zablokowane IP na zwykłej trasie nie jest spowalniane');
+    // adres prywatny: log tak, blokada nie
+    const prywatne = '10.9.8.7';
+    assert.equal((await api('GET', '/accounts', { ip: prywatne })).status, 403);
+    assert.equal((await sql(`SELECT 1 FROM blokady WHERE wartosc=$1`, [prywatne])).length, 0);
+    assert.equal((await sql(`SELECT 1 FROM logi WHERE akcja='honeypot' AND ip=$1`, [prywatne])).length, 1);
+  } finally { delete process.env.HONEYPOT_TARPIT_MS; }
+});
+
 test('rodzic dostaje z listy uczniów tylko własne dziecko', async () => {
   const r = await api('GET', '/ucznowie?wszyscy=1', { token: rodzic.token });
   assert.equal(r.status, 200);

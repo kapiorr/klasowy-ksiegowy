@@ -73,6 +73,8 @@ app.use(async (req, res, next) => {
       [ip]
     );
     if (result.rows.length > 0) {
+      // Zablokowany bot, który dalej pyta o pułapki, też czeka (tarpit)
+      if (czyHoneypot(req.path)) await tarpit();
       return res.status(403).json({ blocked: true, error: 'Adres IP jest zablokowany' });
     }
   } catch {
@@ -111,13 +113,41 @@ app.get('/api/config', requireAuth, (req, res) => {
 
 
 // Honeypot — endpointy których normalny user nigdy nie powinien odpytywać
+// UWAGA: nie dodawaj tu prawdziwych tras aplikacji (patrz lista routerów poniżej w pliku).
 const HONEYPOT_PATHS = [
   '/api/admin/debug', '/api/admin/config', '/api/config/export',
   '/api/env', '/api/.env', '/api/users', '/api/admin/users',
   '/api/backup/download', '/api/db', '/api/database',
   '/api/phpinfo', '/api/wp-login', '/api/admin/login',
   '/api/pulapka', // cel przekierowania z nginx dla /.env, /.git, /wp-login.php itp.
+  // typowe cele skanerów i botów (enumeracja kont, dokumentacja API, debug, zrzuty danych)
+  '/api/admin', '/api/user', '/api/accounts', '/api/members', '/api/me',
+  '/api/swagger', '/api/swagger.json', '/api/openapi.json', '/api/api-docs', '/api/docs', '/api/graphql',
+  '/api/v1', '/api/v1/users', '/api/v1/admin', '/api/v2', '/api/v2/users',
+  '/api/debug', '/api/internal', '/api/console', '/api/metrics', '/api/actuator', '/api/actuator/env',
+  '/api/export', '/api/dump', '/api/download', '/api/files', '/api/upload', '/api/shell', '/api/cmd',
+  '/api/auth/register', '/api/auth/signup', '/api/auth/admin', '/api/auth/token',
+  '/api/auth/refresh', '/api/auth/roles', '/api/auth/users', '/api/auth/oauth',
 ];
+const HONEYPOT_SET = new Set(HONEYPOT_PATHS);
+const czyHoneypot = (p) => HONEYPOT_SET.has(p);
+
+// Tarpit: honeypot odpowiada z opóźnieniem, żeby bot tracił czas i połączenia.
+// HONEYPOT_TARPIT_MS (domyślnie 5000, 0 = wyłączony); jednocześnie wstrzymujemy
+// maks. TARPIT_MAX żądań, powyżej — odpowiedź bez opóźnienia (ochrona własnych zasobów).
+const TARPIT_MAX = 100;
+let tarpitAktywne = 0;
+async function tarpit() {
+  const ms = process.env.HONEYPOT_TARPIT_MS === undefined ? 5000 : parseInt(process.env.HONEYPOT_TARPIT_MS, 10) || 0;
+  if (ms <= 0 || tarpitAktywne >= TARPIT_MAX) return;
+  tarpitAktywne++;
+  try {
+    // losowo 50–100% zadanego czasu, żeby bot nie dopasował timeoutu
+    await new Promise(r => setTimeout(r, Math.round(ms * (0.5 + Math.random() * 0.5))));
+  } finally {
+    tarpitAktywne--;
+  }
+}
 
 const HONEYPOT_HTML = `<!DOCTYPE html>
 <html lang="pl">
@@ -176,6 +206,7 @@ for (const path of HONEYPOT_PATHS) {
       ...(zablokowano ? [{ typ: 'Akcja', wartosc: `IP zablokowane na ${HONEYPOT_BLOCK_HOURS} h` }] : []),
     ], 'honeypot').catch(() => {});
 
+    await tarpit();
     res.status(403).setHeader('Content-Type', 'text/html; charset=utf-8').send(HONEYPOT_HTML);
   });
 }

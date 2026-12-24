@@ -59,7 +59,7 @@ Browser → nginx/OpenResty (`frontend/nginx.conf`: static files, CSP, real clie
 
 **Admin alert types** (`sendAdminAlert(..., typ)`) are columns of `admin_powiadomienia`. A new type touches: the schema and migration, `DOMYSLNE` in `routes/powiadomienia.js`, `TYPY_LABELS` in `mailer.js`, both backup exports and restore, and `Ustawienia.jsx`.
 
-**Automatic IP blocking** (`suspicious.js`): honeypot paths in `index.js` and nginx block an IP for 24 h, and a burst of 404/401/403 responses for 1 h. Don't add real endpoints that match `HONEYPOT_PATHS` (e.g. `/api/users`). Private IPs and `TRUSTED_IPS` are exempt.
+**Automatic IP blocking** (`suspicious.js`): honeypot paths in `index.js` and nginx block an IP for 24 h, and a burst of 404/401/403 responses for 1 h. Don't add real endpoints that match `HONEYPOT_PATHS` (e.g. `/api/users`, `/api/admin`, `/api/export`, `/api/auth/register`) or SPA routes that match the trap regex in `nginx.conf` (e.g. `/admin`, `/console`). Honeypot responses (and repeat hits from already blocked IPs) are delayed by `HONEYPOT_TARPIT_MS` (default 5000, 0 = off; max 100 held at once). Private IPs and `TRUSTED_IPS` are exempt.
 
 Expected 403s (step-up, MFA setup) set `res.locals.oczekiwanaOdmowa` so they don't count toward the burst.
 
