@@ -50,7 +50,7 @@ export async function sendDailyReport() {
         SELECT akcja, COUNT(*) AS liczba, array_agg(DISTINCT ip) AS ips, array_agg(DISTINCT login_proba) AS loginy
         FROM logi
         WHERE created_at >= $1
-          AND akcja IN ('login_fail','login_blocked','mfa_fail','captcha_fail','hibp_wyciekle_haslo','slabe_haslo','honeypot')
+          AND akcja IN ('login_fail','login_blocked','mfa_fail','captcha_fail','hibp_wyciekle_haslo','slabe_haslo','honeypot','auto_blokada_ip')
         GROUP BY akcja ORDER BY liczba DESC
       `, [wczoraj]),
 

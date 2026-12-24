@@ -26,6 +26,7 @@ import { captchaImage } from './captcha.js';
 import { PASSWORD_REQUIREMENTS_TEXT } from './passwordPolicy.js';
 import { encryptField, hmacField } from './fieldCrypto.js';
 import powiadomieniaRouter from './routes/powiadomienia.js';
+import { suspiciousTracker, autoBlockIp, cleanPath, HONEYPOT_BLOCK_HOURS } from './suspicious.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -81,6 +82,9 @@ app.use(async (req, res, next) => {
 // Middleware aktywności (przed routerami)
 app.use(activityMiddleware);
 
+// Licznik podejrzanych odpowiedzi (404/401/403) — auto-blokada IP skanerów
+app.use(suspiciousTracker);
+
 
 // GET /api/info — publiczne info o klasie (strona logowania)
 app.get('/api/info', (req, res) => {
@@ -105,6 +109,7 @@ const HONEYPOT_PATHS = [
   '/api/env', '/api/.env', '/api/users', '/api/admin/users',
   '/api/backup/download', '/api/db', '/api/database',
   '/api/phpinfo', '/api/wp-login', '/api/admin/login',
+  '/api/pulapka', // cel przekierowania z nginx dla /.env, /.git, /wp-login.php itp.
 ];
 
 const HONEYPOT_HTML = `<!DOCTYPE html>
@@ -134,6 +139,10 @@ const HONEYPOT_HTML = `<!DOCTYPE html>
 for (const path of HONEYPOT_PATHS) {
   app.all(path, async (req, res) => {
     const ip = getIP(req);
+    // Dla /api/pulapka prawdziwą ścieżkę podaje nginx (X-Original-URI)
+    const zasob = req.path === '/api/pulapka'
+      ? cleanPath(req.headers['x-original-uri'] || req.path)
+      : req.path;
     // Spróbuj odczytać zalogowanego usera z cookie lub nagłówka
     let login = null;
     try {
@@ -144,14 +153,21 @@ for (const path of HONEYPOT_PATHS) {
       }
     } catch { /* brak tokenu lub wygasły */ }
 
-    await log({ ip, akcja: 'honeypot', zasob: req.path, sukces: false,
-      szczegoly: `Dostęp do honeypot: ${req.method} ${req.path}${login ? ` (zalogowany: ${login})` : ''}` }).catch(() => {});
+    await log({ ip, akcja: 'honeypot', zasob, sukces: false,
+      szczegoly: `Dostęp do honeypot: ${req.method} ${zasob}${login ? ` (zalogowany: ${login})` : ''}` }).catch(() => {});
+
+    // Trafienie w pułapkę jest jednoznaczne — blokujemy IP (alert wysyłamy poniżej, jeden mail)
+    const zablokowano = await autoBlockIp({
+      ip, login, zasob,
+      powod: `Trafienie w honeypot: ${req.method} ${zasob}`,
+      godziny: HONEYPOT_BLOCK_HOURS,
+    }).catch(() => false);
 
     const { sendAdminAlert } = await import('./mailer.js');
-    sendAdminAlert(login, ip, [{
-      typ: 'honeypot',
-      wartosc: `${req.method} ${req.path}`,
-    }], 'honeypot').catch(() => {});
+    sendAdminAlert(login, ip, [
+      { typ: 'honeypot', wartosc: `${req.method} ${zasob}` },
+      ...(zablokowano ? [{ typ: 'Akcja', wartosc: `IP zablokowane na ${HONEYPOT_BLOCK_HOURS} h` }] : []),
+    ], 'honeypot').catch(() => {});
 
     res.status(403).setHeader('Content-Type', 'text/html; charset=utf-8').send(HONEYPOT_HTML);
   });
@@ -269,6 +285,7 @@ async function migrate() {
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS captcha_fail BOOLEAN NOT NULL DEFAULT TRUE`,
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS raport_dzienny BOOLEAN NOT NULL DEFAULT FALSE`,
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS honeypot BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS podejrzane_zapytania BOOLEAN NOT NULL DEFAULT TRUE`,
     `CREATE TABLE IF NOT EXISTS hibp_logi (
        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
        wycieklo BOOLEAN NOT NULL,

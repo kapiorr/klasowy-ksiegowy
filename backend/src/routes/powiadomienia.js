@@ -17,6 +17,7 @@ const DOMYSLNE = {
   hibp_wyciekle: true,
   raport_dzienny: false,
   honeypot: true,
+  podejrzane_zapytania: true,
 };
 
 // GET /powiadomienia/admin — pobierz preferencje zalogowanego admina

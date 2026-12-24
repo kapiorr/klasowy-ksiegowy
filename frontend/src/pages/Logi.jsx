@@ -53,6 +53,7 @@ const AKCJE_LABELS = {
   hibp_wyciekle_haslo: '⚠️ Wyciekłe hasło!',
   captcha_fail: '✗ Błędna CAPTCHA',
   honeypot: '🍯 Honeypot!',
+  auto_blokada_ip: '🚫 Automatyczna blokada IP',
   slabe_haslo: '⚠️ Słabe hasło',
   sesja_uniewaznienie: '⎋ Unieważnienie sesji',
   blokada_ip: '🚫 Ręczna blokada IP',
@@ -73,6 +74,7 @@ const AKCJE_COLORS = {
   hibp_wyciekle_haslo: 'text-amber-600',
   captcha_fail: 'text-rose-500',
   honeypot: 'text-red-600 font-700',
+  auto_blokada_ip: 'text-red-600 font-700',
   slabe_haslo: 'text-orange-500',
   sesja_uniewaznienie: 'text-amber-600',
   blokada_ip: 'text-rose-600',
@@ -229,6 +231,7 @@ export default function Logi() {
                 <option value="odblokowanie">Odblokowanie</option>
                 <option value="captcha_fail">Błędna CAPTCHA</option>
                 <option value="honeypot">Honeypot</option>
+                <option value="auto_blokada_ip">Automatyczna blokada IP</option>
               </optgroup>
               <optgroup label="Backup">
                 <option value="export_backup">Eksport backup</option>
