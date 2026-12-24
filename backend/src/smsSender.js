@@ -33,33 +33,3 @@ export async function sendSMS(numer, tresc) {
 
   return result;
 }
-
-// Wymuś wysyłkę SMS na konkretny numer (ignoruje sms_powiadomienia)
-export async function sendSMSForced(numer, tresc) {
-  return sendSMS(numer, tresc);
-}
-
-export async function sendSMSToUsers(uzytkownikIds, tresc) {
-  if (!smsApiEnabled()) return { wyslano: 0, bledy: [] };
-
-  const db = (await import('./db.js')).default;
-  const result = await db.query(
-    `SELECT id, telefon, login FROM uzytkownicy
-     WHERE id = ANY($1::uuid[]) AND telefon IS NOT NULL AND sms_powiadomienia = TRUE`,
-    [uzytkownikIds]
-  );
-
-  let wyslano = 0;
-  const bledy = [];
-
-  for (const u of result.rows) {
-    try {
-      await sendSMS(decryptField(u.telefon_enc), tresc);
-      wyslano++;
-    } catch (e) {
-      bledy.push(`${u.login}: ${e.message}`);
-    }
-  }
-
-  return { wyslano, bledy };
-}

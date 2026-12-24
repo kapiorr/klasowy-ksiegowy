@@ -74,6 +74,7 @@ Aplikacja webowa do zarządzania kasą klasową — wpłatami, wypłatami i skł
 - **MFA TOTP** (Google Authenticator, Authy itp.) z kodami zapasowymi
 - Blokada konta i IP po 5 nieudanych próbach logowania (1h), mail do admina
 - Weryfikacja plików po **magic bytes** (JPEG, PNG, GIF, WebP, PDF)
+- Zmiana hasła wylogowuje pozostałe urządzenia; wylogowanie unieważnia token także po stronie serwera
 - Reset hasła przez email (link ważny 1h) — po zmianie hasła aktywne sesje są unieważniane; mail zawiera wymagania dotyczące hasła
 - Parametryzowane zapytania SQL — ochrona przed SQL injection
 - Porty bazy danych i backendu niewystawione na zewnątrz
@@ -332,6 +333,15 @@ Menu (⋮) → *Dodaj do ekranu głównego*
 
 **iOS (Safari):**
 Przycisk Udostępnij → *Dodaj do ekranu głównego*
+
+---
+
+## 🧪 Testy i linter
+
+```bash
+cd backend && npm ci && npm run lint && npm test    # testy na bazie w pamięci, bez Dockera
+cd frontend && npm ci && npm run lint && npm run build
+```
 
 ---
 

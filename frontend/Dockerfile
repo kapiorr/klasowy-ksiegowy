@@ -1,8 +1,8 @@
 FROM node:22.23.4-alpine3.24 AS builder
-RUN npm install -g npm@latest
 WORKDIR /app
-COPY package.json .
-RUN npm install
+COPY package.json package-lock.json ./
+# npm ci = dokładnie wersje z package-lock.json
+RUN npm ci
 COPY . .
 RUN npm run build
 

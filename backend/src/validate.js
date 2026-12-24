@@ -10,6 +10,7 @@ export class ValidationError extends Error {
 // Waliduje obiekt według schematu
 // Schema: { pole: { type, required, max, min, enum, match } }
 export function validate(data, schema) {
+  data = data ?? {};
   for (const [field, rules] of Object.entries(schema)) {
     const val = data[field];
 
@@ -30,8 +31,8 @@ export function validate(data, schema) {
     }
 
     if (rules.type === 'number') {
-      const num = parseFloat(val);
-      if (isNaN(num)) throw new ValidationError(`Pole "${field}" musi być liczbą`);
+      const num = Number(val); // nie parseFloat — „12abc” to nie liczba
+      if (!Number.isFinite(num)) throw new ValidationError(`Pole "${field}" musi być liczbą`);
       if (rules.min !== undefined && num < rules.min)
         throw new ValidationError(`Pole "${field}" musi być co najmniej ${rules.min}`);
       if (rules.max !== undefined && num > rules.max)

@@ -1,44 +1,53 @@
 import jwt from 'jsonwebtoken';
 import db from '../db.js';
 
-export function requireAuth(req, res, next) {
+// Ścieżki dostępne, gdy konto ma wymuszone MFA, ale jeszcze go nie skonfigurowało
+const DOZWOLONE_BEZ_MFA = ['/api/auth/mfa/', '/api/auth/logout', '/api/uzytkownicy/me', '/api/config'];
+
+export async function requireAuth(req, res, next) {
   // Token z httpOnly cookie (preferowany) lub nagłówka Authorization (fallback)
-  const cookieToken = req.cookies?.token;
   const header = req.headers.authorization;
-  const token = cookieToken || (header?.startsWith('Bearer ') ? header.slice(7) : null);
+  const token = req.cookies?.token || (header?.startsWith('Bearer ') ? header.slice(7) : null);
+  if (!token) return res.status(401).json({ error: 'Brak tokenu' });
 
-  if (!token) {
-    return res.status(401).json({ error: 'Brak tokenu' });
-  }
+  let decoded;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
-    // Token potwierdzenia (step-up) nie jest tokenem sesji
-    if (decoded.purpose) return res.status(401).json({ error: 'Nieprawidłowy token' });
-
-    // Sprawdź czy sesja nie została unieważniona (np. po wysłaniu linku reset)
-    db.query(
-      'SELECT sessions_invalidated_at FROM uzytkownicy WHERE id=$1',
-      [decoded.id]
-    ).then(result => {
-      // Brak wiersza = konto usunięte = 401
-      if (!result.rows[0]) {
-        return res.status(401).json({ error: 'Konto nie istnieje — zaloguj się ponownie' });
-      }
-      const invalidatedAt = result.rows[0].sessions_invalidated_at;
-      if (invalidatedAt) {
-        const tokenIat = decoded.iat * 1000;
-        if (new Date(invalidatedAt).getTime() > tokenIat) {
-          return res.status(401).json({ error: 'Sesja wygasła — zaloguj się ponownie' });
-        }
-      }
-      req.user = decoded;
-      next();
-    }).catch(() => {
-      return res.status(503).json({ error: 'Błąd serwera — spróbuj ponownie' });
-    });
+    decoded = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
   } catch {
-    res.status(401).json({ error: 'Nieprawidłowy token' });
+    return res.status(401).json({ error: 'Nieprawidłowy token' });
   }
+  // Tokeny pomocnicze (step-up, zmiana hasła) nie są tokenami sesji
+  if (decoded.purpose) return res.status(401).json({ error: 'Nieprawidłowy token' });
+
+  let konto;
+  try {
+    const result = await db.query(
+      `SELECT login, rola, uczen_id, mfa_enabled, mfa_wymuszone, sessions_invalidated_at,
+              EXISTS (SELECT 1 FROM uniewaznione_tokeny WHERE jti = $2::uuid) AS wylogowany
+       FROM uzytkownicy WHERE id=$1`,
+      [decoded.id, decoded.jti || null]
+    );
+    konto = result.rows[0];
+  } catch {
+    return res.status(503).json({ error: 'Błąd serwera — spróbuj ponownie' });
+  }
+
+  // Brak wiersza = konto usunięte = 401
+  if (!konto) return res.status(401).json({ error: 'Konto nie istnieje — zaloguj się ponownie' });
+  const uniewazniono = konto.sessions_invalidated_at && new Date(konto.sessions_invalidated_at).getTime();
+  if (konto.wylogowany || (uniewazniono && uniewazniono > decoded.iat * 1000)) {
+    return res.status(401).json({ error: 'Sesja wygasła — zaloguj się ponownie' });
+  }
+
+  const sciezka = req.originalUrl.split('?')[0];
+  if (konto.mfa_wymuszone && !konto.mfa_enabled && !DOZWOLONE_BEZ_MFA.some(p => sciezka.startsWith(p))) {
+    res.locals.oczekiwanaOdmowa = true;
+    return res.status(403).json({ error: 'Najpierw włącz MFA w Ustawieniach', mfa_setup_required: true });
+  }
+
+  // Rola i przypisany uczeń zawsze z bazy — token może mieć nieaktualne
+  req.user = { ...decoded, login: konto.login, rola: konto.rola, uczen_id: konto.uczen_id };
+  next();
 }
 
 export function requireAdmin(req, res, next) {
@@ -88,6 +97,7 @@ export function hasStepUp(req) {
 // Używać PO requireAuth/requireAdmin/requireKsiegowy (potrzebuje req.user)
 export function requireStepUp(req, res, next) {
   if (hasStepUp(req)) return next();
+  res.locals.oczekiwanaOdmowa = true;
   return res.status(403).json({
     error: 'Ta akcja wymaga ponownego potwierdzenia tożsamości',
     step_up_required: true,

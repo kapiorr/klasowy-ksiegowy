@@ -17,12 +17,21 @@ function sanitizeCsv(val) {
   return s;
 }
 
+// Nowy uczeń dołącza tylko do aktywnych składek — w archiwalnych powstałyby fałszywe zaległości
+function przypiszDoAktywnychSkladek(client, uczenIds) {
+  return client.query(
+    `INSERT INTO skladka_ucznowie (skladka_id, uczen_id)
+     SELECT s.id, u.id FROM skladki s CROSS JOIN unnest($1::uuid[]) AS u(id)
+     WHERE s.status = 'aktywna' ON CONFLICT DO NOTHING`,
+    [uczenIds]
+  );
+}
 
 // GET /ucznowie?wszyscy=1
 router.get('/', requireAuth, async (req, res) => {
   try {
     // Domyślnie tylko aktywni; ?wszyscy=1 zwraca wszystkich
-    const where = req.query.wszyscy === '1' ? '' : 'WHERE aktywny = TRUE';
+    const where = req.query.wszyscy === '1' && req.user.rola !== 'podglad' ? '' : 'WHERE aktywny = TRUE';
     const result = await db.query(`SELECT * FROM ucznowie ${where} ORDER BY nazwisko, imie`);
     res.json(result.rows);
   } catch (err) {
@@ -45,13 +54,7 @@ router.post('/', requireKsiegowy, validateBody({
       [imie.trim(), nazwisko.trim()]
     );
     const uczen = result.rows[0];
-    const skladki = await client.query('SELECT id FROM skladki');
-    for (const s of skladki.rows) {
-      await client.query(
-        'INSERT INTO skladka_ucznowie (skladka_id, uczen_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
-        [s.id, uczen.id]
-      );
-    }
+    await przypiszDoAktywnychSkladek(client, [uczen.id]);
     await client.query('COMMIT');
     await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'add_uczen', zasob: req.originalUrl,
       szczegoly: `${uczen.nazwisko} ${uczen.imie}` });
@@ -68,14 +71,13 @@ router.post('/', requireKsiegowy, validateBody({
 // CSV: imie;nazwisko  (pierwsza linia może być nagłówkiem)
 router.post('/import-csv', requireKsiegowy, async (req, res) => {
   const { csv } = req.body;
-  if (!csv) return res.status(400).json({ error: 'Brak danych CSV' });
+  if (typeof csv !== 'string' || !csv.trim()) return res.status(400).json({ error: 'Brak danych CSV' });
 
   const lines = csv.trim().split('\n').filter(Boolean);
   const results = { dodano: 0, pominieto: 0, bledy: [] };
   const client = await db.connect();
 
-  // Pobierz wszystkie składki raz
-  const skladki = await db.query('SELECT id FROM skladki');
+  const noweIds = [];
 
   try {
     await client.query('BEGIN');
@@ -97,16 +99,10 @@ router.post('/import-csv', requireKsiegowy, async (req, res) => {
         'INSERT INTO ucznowie (imie, nazwisko) VALUES ($1,$2) RETURNING id',
         [imie, nazwisko]
       );
-      const uczenId = result.rows[0].id;
-
-      for (const s of skladki.rows) {
-        await client.query(
-          'INSERT INTO skladka_ucznowie (skladka_id, uczen_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
-          [s.id, uczenId]
-        );
-      }
+      noweIds.push(result.rows[0].id);
       results.dodano++;
     }
+    if (noweIds.length > 0) await przypiszDoAktywnychSkladek(client, noweIds);
     await client.query('COMMIT');
     res.json(results);
   } catch (err) {
@@ -137,7 +133,10 @@ router.patch('/:id/aktywny', requireKsiegowy, async (req, res) => {
 });
 
 // PUT /ucznowie/:id
-router.put('/:id', requireKsiegowy, async (req, res) => {
+router.put('/:id', requireKsiegowy, validateBody({
+  imie: { type: 'string', required: true, max: 100 },
+  nazwisko: { type: 'string', required: true, max: 100 },
+}), async (req, res) => {
   const { imie, nazwisko } = req.body;
   try {
     const stary = await db.query('SELECT imie, nazwisko FROM ucznowie WHERE id=$1', [req.params.id]);
@@ -202,6 +201,8 @@ router.post('/:id/anonimizuj', requireKsiegowy, requireStepUp, async (req, res) 
     const logi = await client.query(
       `UPDATE logi SET szczegoly = replace(szczegoly, $1, $2) WHERE position($1 in szczegoly) > 0`,
       [stareDane, nowe]);
+    // notatki przy wpłatach bywają opisem osoby (np. „wpłaciła mama Ani”)
+    await client.query('UPDATE wplaty SET notatka=NULL WHERE uczen_id=$1', [u.id]);
     await client.query('COMMIT');
     // w logu nie zapisujemy już danych osobowych — tylko identyfikator
     await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'anonimizuj_uczen', zasob: req.originalUrl,

@@ -1,7 +1,7 @@
 import nodemailer from 'nodemailer';
 import { PASSWORD_REQUIREMENTS_TEXT } from './passwordPolicy.js';
 
-function escapeHtml(text) {
+export function escapeHtml(text) {
   return String(text ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -122,6 +122,15 @@ export async function sendWelcome(email, login, resetUrl, expiryLabel = '15 minu
 export async function sendAdminAlert(login, ip, blokady, typ = 'login_blocked') {
   const adminEmail = process.env.ADMIN_EMAIL;
   if (!adminEmail) return;
+  // Awaria poczty nie może zmienić wyniku operacji, która wywołała alert
+  try {
+    await wyslijAlert(adminEmail, login, ip, blokady, typ);
+  } catch (err) {
+    console.error('Blad wysylki alertu:', err.message);
+  }
+}
+
+async function wyslijAlert(adminEmail, login, ip, blokady, typ) {
 
   // Sprawdź preferencje — dynamiczny import żeby uniknąć circular
   try {

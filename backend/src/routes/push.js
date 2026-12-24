@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import * as webpush from 'web-push';
 import db from '../db.js';
-import { sendPushToUsers } from '../pushSender.js';
+import { sendPushToUsers, dozwolonyEndpoint } from '../pushSender.js';
 import { requireAuth, requireKsiegowy } from '../middleware/auth.js';
 import { log, getIP } from '../logger.js';
 
@@ -28,13 +28,22 @@ router.get('/vapid-public-key', requireAuth, (req, res) => {
 // POST /push/subscribe — zapisz subskrypcję
 router.post('/subscribe', requireAuth, async (req, res) => {
   const { subscription } = req.body;
-  if (!subscription?.endpoint) return res.status(400).json({ error: 'Brak subskrypcji' });
+  const { endpoint, keys } = subscription || {};
+  if (!endpoint || typeof keys?.p256dh !== 'string' || typeof keys?.auth !== 'string') {
+    return res.status(400).json({ error: 'Brak subskrypcji' });
+  }
+  if (!dozwolonyEndpoint(endpoint)) return res.status(400).json({ error: 'Nieobsługiwany serwer powiadomień' });
   try {
+    // Ta sama przeglądarka po zmianie konta — powiadomienia dostaje tylko ostatni użytkownik
+    await db.query(
+      `DELETE FROM push_subscriptions WHERE subscription->>'endpoint'=$1 AND uzytkownik_id<>$2`,
+      [endpoint, req.user.id]
+    );
     await db.query(
       `INSERT INTO push_subscriptions (uzytkownik_id, subscription)
        VALUES ($1, $2)
        ON CONFLICT (uzytkownik_id, (subscription->>'endpoint')) DO UPDATE SET subscription = $2`,
-      [req.user.id, JSON.stringify(subscription)]
+      [req.user.id, JSON.stringify({ endpoint, keys: { p256dh: keys.p256dh, auth: keys.auth } })]
     );
     res.json({ ok: true });
   } catch (err) {

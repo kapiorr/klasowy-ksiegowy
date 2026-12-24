@@ -8,8 +8,12 @@ function handleUnauthorized() {
   window.location.href = '/login';
 }
 
+// Endpointy działające bez sesji — 401 to dla nich zwykły błąd (np. złe hasło), nie wylogowanie
+const BEZ_SESJI = ['/auth/login', '/auth/reset-hasla/', '/auth/wymuszona-zmiana-hasla'];
+
 export async function request(path, options = {}) {
-  const token = localStorage.getItem('token');
+  const bezSesji = BEZ_SESJI.some(p => path.startsWith(p));
+  const token = bezSesji ? null : localStorage.getItem('token');
 
   if (token) {
     try {
@@ -30,11 +34,15 @@ export async function request(path, options = {}) {
     },
   });
 
-  if (res.status === 401) { handleUnauthorized(); return; }
+  if (res.status === 401 && !bezSesji) { handleUnauthorized(); return; }
   if (res.status === 403) {
     const body = await res.json().catch(() => ({}));
     if (body.blocked) {
       window.location.href = '/zablokowany';
+      return;
+    }
+    if (body.mfa_setup_required && window.location.pathname !== '/ustawienia') {
+      window.location.href = '/ustawienia';
       return;
     }
     if (body.awaiting_reset) {
@@ -57,8 +65,12 @@ export async function request(path, options = {}) {
 export const api = {
   // Auth
   login: (data) => request('/auth/login', { method: 'POST', body: JSON.stringify(data) }),
-  rejestracja: (data) => request('/auth/rejestracja', { method: 'POST', body: JSON.stringify(data) }),
-  zmienHaslo: (data) => request('/auth/zmien-haslo', { method: 'POST', body: JSON.stringify(data) }),
+  zmienHaslo: async (data) => {
+    const r = await request('/auth/zmien-haslo', { method: 'POST', body: JSON.stringify(data) });
+    // Zmiana hasła unieważnia wszystkie sesje — ta dostaje nowy token
+    if (r?.token) localStorage.setItem('token', r.token);
+    return r;
+  },
   resetHaslaWyslij: (email, captcha) => request('/auth/reset-hasla/wyslij', { method: 'POST', body: JSON.stringify({ email, ...captcha }) }),
   resetHaslaUstaw: (data) => request('/auth/reset-hasla/ustaw', { method: 'POST', body: JSON.stringify(data) }),
 
@@ -79,7 +91,7 @@ export const api = {
   cofnijWymuszenieHasla: (id) => request(`/uzytkownicy/${id}/cofnij-wymuszenie-hasla`, { method: 'PATCH' }),
   importUzytkownicyCsv: (csv) => request('/uzytkownicy/import-csv', { method: 'POST', body: JSON.stringify({ csv }) }),
   deleteUzytkownik: (id) => request(`/uzytkownicy/${id}`, { method: 'DELETE' }),
-  wymuszonaZmianaHasla: (nowe_haslo) => request('/auth/wymuszona-zmiana-hasla', { method: 'POST', body: JSON.stringify({ nowe_haslo }) }),
+  wymuszonaZmianaHasla: (nowe_haslo, zmiana_token) => request('/auth/wymuszona-zmiana-hasla', { method: 'POST', body: JSON.stringify({ nowe_haslo, zmiana_token }) }),
 
   // Uczniowie
   getUcznowie: (wszyscy = false) => request(`/ucznowie${wszyscy ? '?wszyscy=1' : ''}`),
@@ -124,7 +136,7 @@ export const api = {
 
 };
 
-export const mailingSkladka = (id, kanaly, email_ids, sms_ids) => request(`/mailing/skladka/${id}`, { method: 'POST', body: JSON.stringify({ kanaly, email_ids, sms_ids }) });
+export const mailingSkladka = (id, kanaly, email_ids, sms_ids, wymus_sms = false) => request(`/mailing/skladka/${id}`, { method: 'POST', body: JSON.stringify({ kanaly, email_ids, sms_ids, wymus_sms }) });
 export const mailingPodglad = (id) => request(`/mailing/skladka/${id}/podglad`);
 export const getMailingConfig = () => request('/mailing/config');
 export const getMe = () => request('/uzytkownicy/me');
@@ -138,7 +150,7 @@ export const wyslijRaportDzienny = () => request('/powiadomienia/raport-dzienny/
 export const logout = () => request('/auth/logout', { method: 'POST' });
 export const updateMeSms = (sms_powiadomienia) => request('/uzytkownicy/me/sms', { method: 'PATCH', body: JSON.stringify({ sms_powiadomienia }) });
 export const getMailingZaleglosci = () => request('/mailing/zaleglosci/podglad');
-export const sendMailingZaleglosci = (ids, kanaly, email_ids, sms_ids) => request('/mailing/zaleglosci', { method: 'POST', body: JSON.stringify({ uzytkownik_ids: ids, kanaly, email_ids, sms_ids }) });
+export const sendMailingZaleglosci = (ids, kanaly, email_ids, sms_ids, wymus_sms = false) => request('/mailing/zaleglosci', { method: 'POST', body: JSON.stringify({ uzytkownik_ids: ids, kanaly, email_ids, sms_ids, wymus_sms }) });
 
 export const downloadRaportSkladkiPdf = async (id, nazwa) => {
   const token = localStorage.getItem('token');
@@ -266,7 +278,24 @@ export const downloadAutoBackup = async (nazwa) => {
 export const runAutoBackup = async () => {
   const token = localStorage.getItem('token');
   const res = await fetchWithStepUp('/api/backup/auto/run', { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error('Błąd backupu');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Błąd backupu');
+  }
+  return res.json();
+};
+
+export const restoreAutoBackup = async (nazwa) => {
+  const headers = { Authorization: `Bearer ${localStorage.getItem('token')}` };
+  const plik = await fetchWithStepUp(`/api/backup/auto/${nazwa}`, { headers });
+  if (!plik.ok) throw new Error('Nie udało się odczytać backupu');
+  const res = await fetchWithStepUp('/api/backup/restore', {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: await plik.text(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Błąd importu');
+  }
   return res.json();
 };
 

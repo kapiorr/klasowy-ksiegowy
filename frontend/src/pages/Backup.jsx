@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useDialog } from '../components/Dialog.jsx';
-import { downloadBackup, uploadBackup, uploadSkladkaBackup, getAutoBackups, downloadAutoBackup, runAutoBackup, getBackupConfig } from '../api.js';
+import { uploadSkladkaBackup, getAutoBackups, downloadAutoBackup, restoreAutoBackup, runAutoBackup, getBackupConfig } from '../api.js';
 
 function SkladkaRestore() {
   const [state, setState] = useState('idle');
@@ -65,7 +65,7 @@ function SkladkaRestore() {
 }
 
 function AutoBackupy() {
-  const { confirm, alert } = useDialog();
+  const { confirm } = useDialog();
   const [lista, setLista] = useState([]);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
@@ -142,15 +142,7 @@ function AutoBackupy() {
                       <button onClick={async () => {
                           if (!await confirm(`Przywrócić backup "${b.nazwa}"? Istniejące dane zostaną nadpisane.`)) return;
                           try {
-                            const token = localStorage.getItem('token');
-                            const fileRes = await fetch(`/api/backup/auto/${b.nazwa}`, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
-                            const data = await fileRes.json();
-                            const restoreRes = await fetch('/api/backup/restore', {
-                              method: 'POST',
-                              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-                              body: JSON.stringify(data),
-                            });
-                            if (!restoreRes.ok) throw new Error((await restoreRes.json()).error);
+                            await restoreAutoBackup(b.nazwa);
                             setMsg(`Przywrócono backup: ${b.nazwa}`);
                           } catch (e) { setMsg('Błąd: ' + e.message); }
                         }}
@@ -170,49 +162,6 @@ function AutoBackupy() {
 }
 
 export default function Backup() {
-  const { alert } = useDialog();
-  const [restoreState, setRestoreState] = useState('idle'); // idle | confirm | loading | done | error
-  const [restoreMsg, setRestoreMsg] = useState('');
-  const [plik, setPlik] = useState(null);
-  const [downloading, setDownloading] = useState(false);
-  const fileRef = useRef();
-
-  const handleDownload = async () => {
-    setDownloading(true);
-    try { await downloadBackup(); }
-    catch (e) { await alert('Błąd eksportu: ' + e.message, 'error'); }
-    finally { setDownloading(false); }
-  };
-
-  const handleFileChange = (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
-    setPlik(f);
-    setRestoreState('confirm');
-    setRestoreMsg('');
-  };
-
-  const handleRestore = async () => {
-    if (!plik) return;
-    setRestoreState('loading');
-    try {
-      await uploadBackup(plik);
-      setRestoreState('done');
-      setRestoreMsg('Backup wgrany pomyślnie. Strona zostanie odświeżona.');
-      setTimeout(() => window.location.reload(), 2000);
-    } catch (e) {
-      setRestoreState('error');
-      setRestoreMsg(e.message);
-    }
-  };
-
-  const resetRestore = () => {
-    setPlik(null);
-    setRestoreState('idle');
-    setRestoreMsg('');
-    if (fileRef.current) fileRef.current.value = '';
-  };
-
   return (
     <div className="max-w-2xl">
       <div className="mb-8">

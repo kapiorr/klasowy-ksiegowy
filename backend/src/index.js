@@ -16,7 +16,7 @@ import uzytkownicyRouter from './routes/uzytkownicy.js';
 import skladkiRouter from './routes/skladki.js';
 import wplatyRouter from './routes/wplaty.js';
 import wyplatyRouter from './routes/wyplaty.js';
-import backupRouter from './routes/backup.js';
+import backupRouter, { RESTORE_PATHS } from './routes/backup.js';
 import logiRouter from './routes/logi.js';
 import statystykiRouter from './routes/statystyki.js';
 import raportRouter from './routes/raport.js';
@@ -24,7 +24,7 @@ import mailingRouter from './routes/mailing.js';
 import pushRouter from './routes/push.js';
 import { captchaImage } from './captcha.js';
 import { PASSWORD_REQUIREMENTS_TEXT } from './passwordPolicy.js';
-import { encryptField, hmacField } from './fieldCrypto.js';
+import { encryptField, decryptField, hmacField } from './fieldCrypto.js';
 import powiadomieniaRouter from './routes/powiadomienia.js';
 import { suspiciousTracker, backupGuard, autoBlockIp, cleanPath, HONEYPOT_BLOCK_HOURS } from './suspicious.js';
 
@@ -46,7 +46,9 @@ app.use(cors({
   credentials: true, // wymagane dla httpOnly cookie
 }));
 
-app.use(express.json({ limit: '15mb' }));
+// Odtwarzanie backupu ma własny, większy limit — parsowany dopiero PO autoryzacji (routes/backup.js)
+const zwyklyJson = express.json({ limit: '15mb' });
+app.use((req, res, next) => (RESTORE_PATHS.includes(req.path) ? next() : zwyklyJson(req, res, next)));
 app.use(cookieParser());
 
 // Globalny rate limit — 200 requestów / 15 min per IP
@@ -102,6 +104,8 @@ app.get('/api/config', requireAuth, (req, res) => {
   res.json({
     payment_account: process.env.PAYMENT_ACCOUNT || null,
     payment_phone: process.env.PAYMENT_PHONE || null,
+    sms_enabled: !!process.env.SMSAPI_TOKEN,
+    password_requirements: PASSWORD_REQUIREMENTS_TEXT,
   });
 });
 
@@ -177,12 +181,6 @@ for (const path of HONEYPOT_PATHS) {
 }
 
 app.get('/api/captcha/image', captchaImage);
-app.get('/api/config', (req, res) => {
-  res.json({
-    sms_enabled: !!process.env.SMSAPI_TOKEN,
-    password_requirements: PASSWORD_REQUIREMENTS_TEXT,
-  });
-});
 app.use('/api/auth', authRouter);
 app.use('/api/ucznowie', ucznowieRouter);
 app.use('/api/uzytkownicy', uzytkownicyRouter);
@@ -199,6 +197,12 @@ app.use('/api/powiadomienia', powiadomieniaRouter);
 
 // Globalny error handler — łapie nieobsłużone wyjątki z async handlerów
 app.use((err, req, res, next) => {
+  // Błędy klienta z parsera żądania (za duże / niepoprawny JSON) to nie awaria serwera
+  if (!res.headersSent && err.status >= 400 && err.status < 500) {
+    return res.status(err.status).json({
+      error: err.status === 413 ? 'Przesłane dane są za duże' : 'Nieprawidłowe żądanie',
+    });
+  }
   console.error('Unhandled error:', err.message, err.stack);
   if (res.headersSent) return next(err);
   res.status(500).json({ error: 'Wewnętrzny błąd serwera' });
@@ -206,7 +210,6 @@ app.use((err, req, res, next) => {
 
 // Walidacja wymaganych zmiennych środowiskowych
 const REQUIRED_ENV = ['JWT_SECRET', 'DATABASE_URL', 'PEPPER', 'MFA_ENCRYPTION_KEY', 'APP_URL'];
-const OPTIONAL_CRYPTO_ENV = ['DATA_ENCRYPTION_KEY'];
 for (const key of REQUIRED_ENV) {
   if (!process.env[key]) {
     console.error(`BŁĄD: Brak wymaganej zmiennej środowiskowej: ${key}`);
@@ -214,7 +217,7 @@ for (const key of REQUIRED_ENV) {
   }
 }
 if (!process.env.DATA_ENCRYPTION_KEY) {
-  console.warn('UWAGA: DATA_ENCRYPTION_KEY nie jest ustawiony — emaile i telefony nie będą szyfrowane');
+  console.warn('UWAGA: DATA_ENCRYPTION_KEY nie jest ustawiony — emaile i telefony będą zapisywane jawnym tekstem');
 }
 
 app.get('/api/health', (_, res) => res.json({ ok: true }));
@@ -264,8 +267,6 @@ async function migrate() {
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE`,
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS mfa_backup_codes TEXT[]`,
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS mfa_wymuszone BOOLEAN NOT NULL DEFAULT FALSE`,
-    `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS email VARCHAR(200)`,
-    `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS telefon VARCHAR(30)`,
     `CREATE TABLE IF NOT EXISTS wyplaty_zalaczniki (
        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
        wyplata_id UUID NOT NULL REFERENCES wyplaty(id) ON DELETE CASCADE,
@@ -283,19 +284,16 @@ async function migrate() {
      )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS push_subscriptions_unique_endpoint
      ON push_subscriptions (uzytkownik_id, (subscription->>'endpoint'))`,
+    `DROP INDEX IF EXISTS push_subscriptions_endpoint_idx`,
+    `ALTER TABLE skladki DROP CONSTRAINT IF EXISTS skladki_status_check`,
+    `ALTER TABLE skladki ADD CONSTRAINT skladki_status_check
+       CHECK (status IN ('aktywna', 'zakonczona', 'wstrzymana', 'anulowana'))`,
+    `CREATE TABLE IF NOT EXISTS uniewaznione_tokeny (
+       jti UUID PRIMARY KEY,
+       wygasa_o TIMESTAMPTZ NOT NULL
+     )`,
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS sms_powiadomienia BOOLEAN NOT NULL DEFAULT FALSE`,
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS pomijaj_hibp BOOLEAN NOT NULL DEFAULT FALSE`,
-    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS captcha_fail BOOLEAN NOT NULL DEFAULT TRUE`,
-    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS raport_dzienny BOOLEAN NOT NULL DEFAULT FALSE`,
-    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS honeypot BOOLEAN NOT NULL DEFAULT TRUE`,
-    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS podejrzane_zapytania BOOLEAN NOT NULL DEFAULT TRUE`,
-    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS backup_nieautoryzowany BOOLEAN NOT NULL DEFAULT TRUE`,
-    `CREATE TABLE IF NOT EXISTS hibp_logi (
-       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-       wycieklo BOOLEAN NOT NULL,
-       created_at TIMESTAMPTZ DEFAULT NOW()
-     )`,
-
     `CREATE TABLE IF NOT EXISTS admin_powiadomienia (
        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
        uzytkownik_id UUID NOT NULL REFERENCES uzytkownicy(id) ON DELETE CASCADE UNIQUE,
@@ -308,6 +306,17 @@ async function migrate() {
        hibp_wyciekle BOOLEAN NOT NULL DEFAULT TRUE,
        updated_at TIMESTAMPTZ DEFAULT NOW()
      )`,
+    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS captcha_fail BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS raport_dzienny BOOLEAN NOT NULL DEFAULT FALSE`,
+    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS honeypot BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS podejrzane_zapytania BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS backup_nieautoryzowany BOOLEAN NOT NULL DEFAULT TRUE`,
+    `CREATE TABLE IF NOT EXISTS hibp_logi (
+       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+       wycieklo BOOLEAN NOT NULL,
+       created_at TIMESTAMPTZ DEFAULT NOW()
+     )`,
+
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS hibp_wycieklo BOOLEAN`,
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS haslo_slabe BOOLEAN`,
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS email_enc TEXT`,
@@ -321,13 +330,6 @@ async function migrate() {
     `ALTER TABLE wyplaty DROP COLUMN IF EXISTS zalacznik_dane`,
     `ALTER TABLE wyplaty DROP COLUMN IF EXISTS zalacznik_typ`,
 
-    `DO $$ BEGIN
-       IF NOT EXISTS (
-         SELECT 1 FROM pg_constraint WHERE conname = 'uzytkownicy_email_unique'
-       ) THEN
-         ALTER TABLE uzytkownicy ADD CONSTRAINT uzytkownicy_email_unique UNIQUE (email);
-       END IF;
-     END $$`,
     `CREATE TABLE IF NOT EXISTS tokeny_reset (
       id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
       uzytkownik_id UUID NOT NULL REFERENCES uzytkownicy(id) ON DELETE CASCADE,
@@ -397,27 +399,59 @@ async function migrate() {
   }
   console.log('Migracje zakonczone');
 
-  // Szyfruj istniejące emaile i telefony jeśli DATA_ENCRYPTION_KEY jest ustawiony
-  if (process.env.DATA_ENCRYPTION_KEY) {
-    // Migracja szyfrowania — tylko jeśli kolumny email/telefon jeszcze istnieją
-    // (po ich usunięciu ten blok jest bezpieczny — zapytanie zwróci błąd który jest ignorowany)
-    const rows = await client.query(
-      `SELECT id, email_enc, telefon_enc FROM uzytkownicy WHERE email_enc IS NULL LIMIT 0`
-    ).then(() => ({ rows: [] })).catch(() => ({ rows: [] }));
-    for (const row of rows.rows) {
-      await client.query(
-        'UPDATE uzytkownicy SET email_enc=$1, email_hmac=$2, telefon_enc=$3 WHERE id=$4',
-        [encryptField(row.email), hmacField(row.email), encryptField(row.telefon), row.id]
-      );
-    }
-    if (rows.rows.length > 0) {
-      console.log(`Zaszyfrowano dane ${rows.rows.length} użytkowników`);
-    }
-  }
+  await migrujDaneKontaktowe(client);
   } finally {
     await client.query('SELECT pg_advisory_unlock(12345678)');
     client.release();
   }
+}
+
+// Przenosi dane ze starych, jawnych kolumn email/telefon do email_enc/telefon_enc
+// i doszyfrowuje wartości zapisane jawnie, gdy pojawi się DATA_ENCRYPTION_KEY.
+export async function migrujDaneKontaktowe(client) {
+  const kolumny = await client.query(
+    `SELECT column_name FROM information_schema.columns
+     WHERE table_schema = current_schema() AND table_name='uzytkownicy' AND column_name IN ('email','telefon')`
+  );
+  const stare = kolumny.rows.map(r => r.column_name);
+  if (stare.length === 2) {
+    const rows = await client.query(
+      `SELECT id, login, email, telefon, email_enc, telefon_enc FROM uzytkownicy
+       WHERE email IS NOT NULL OR telefon IS NOT NULL`
+    );
+    for (const r of rows.rows) {
+      try {
+        // Nowsze wartości z kolumn _enc mają pierwszeństwo
+        const email = r.email_enc ? null : r.email;
+        const telefon = r.telefon_enc ? null : r.telefon;
+        await client.query(
+          `UPDATE uzytkownicy SET
+             email_enc = COALESCE(email_enc, $1), email_hmac = COALESCE(email_hmac, $2),
+             telefon_enc = COALESCE(telefon_enc, $3), email = NULL, telefon = NULL
+           WHERE id=$4`,
+          [encryptField(email), hmacField(email), encryptField(telefon), r.id]
+        );
+      } catch (err) {
+        // np. zduplikowany email — zostaw dane, niech zdecyduje admin
+        console.error(`Migracja danych kontaktowych "${r.login}":`, err.message.split('\n')[0]);
+      }
+    }
+    if (rows.rows.length > 0) console.log(`Przeniesiono dane kontaktowe ${rows.rows.length} użytkowników`);
+  }
+
+  if (!process.env.DATA_ENCRYPTION_KEY) return;
+  const jawne = await client.query(
+    `SELECT id, email_enc, telefon_enc FROM uzytkownicy
+     WHERE email_enc LIKE 'plain:%' OR telefon_enc LIKE 'plain:%'`
+  );
+  for (const r of jawne.rows) {
+    const email = decryptField(r.email_enc);
+    await client.query(
+      `UPDATE uzytkownicy SET email_enc=$1, email_hmac=$2, telefon_enc=$3 WHERE id=$4`,
+      [encryptField(email), hmacField(email), encryptField(decryptField(r.telefon_enc)), r.id]
+    );
+  }
+  if (jawne.rows.length > 0) console.log(`Zaszyfrowano dane ${jawne.rows.length} użytkowników`);
 }
 
 async function waitForDb(retries = 10, delay = 2000) {
@@ -437,7 +471,13 @@ async function waitForDb(retries = 10, delay = 2000) {
 async function seedAdmin() {
   const login = process.env.ADMIN_LOGIN;
   const haslo = process.env.ADMIN_HASLO;
-  if (!login || !haslo) return;
+  if (!login || !haslo) {
+    const ile = await db.query('SELECT COUNT(*) FROM uzytkownicy');
+    if (parseInt(ile.rows[0].count) === 0) {
+      console.warn('UWAGA: brak kont w bazie — ustaw ADMIN_LOGIN i ADMIN_HASLO w .env i uruchom ponownie');
+    }
+    return;
+  }
   const existing = await db.query('SELECT id, rola FROM uzytkownicy WHERE login=$1', [login]);
   if (existing.rows.length > 0) {
     if (existing.rows[0].rola !== 'admin') {
@@ -451,20 +491,18 @@ async function seedAdmin() {
   console.log('Utworzono konto admin: ' + login);
 }
 
-app.listen(PORT, async () => {
-  console.log(`Backend dziala na porcie ${PORT}`);
-  try {
-    await waitForDb();
-    await migrate();
-    await seedAdmin();
-    // Cron: czyszczenie logów co 24h
-    setInterval(cleanOldLogs, 24 * 60 * 60 * 1000);
-    // Uruchom od razu przy starcie
-    await cleanOldLogs();
-    // Cron: automatyczny backup o 5:00
-    startScheduler();
-  } catch (err) {
-    console.error('Blad inicjalizacji:', err.message);
-    process.exit(1);
-  }
-});
+// Ruch przyjmujemy dopiero po migracjach
+try {
+  await waitForDb();
+  await migrate();
+  await seedAdmin();
+  app.listen(PORT, () => console.log(`Backend dziala na porcie ${PORT}`));
+  // Cron: czyszczenie logów co 24h (i od razu przy starcie)
+  setInterval(cleanOldLogs, 24 * 60 * 60 * 1000);
+  await cleanOldLogs();
+  // Cron: automatyczny backup o 5:00
+  startScheduler();
+} catch (err) {
+  console.error('Blad inicjalizacji:', err.message);
+  process.exit(1);
+}

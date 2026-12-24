@@ -10,7 +10,7 @@ function daysInMonth(m, y) {
   return new Date(y, m, 0).getDate();
 }
 
-export default function DateInput({ value, onChange, required = false }) {
+export default function DateInput({ value, onChange }) {
   const parse = (v) => {
     if (!v) return { d: '', m: '', y: '' };
     const [yr, mo, dy] = v.split('-');

@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import db from '../db.js';
 import { requireAdmin } from '../middleware/auth.js';
-import { decryptField } from '../fieldCrypto.js';
 import { sendDailyReport } from '../dailyReport.js';
 
 const router = Router();
@@ -72,31 +71,20 @@ export default router;
 
 // ── Pomocnicze funkcje eksportowane ──────────────────────────────────────────
 
-export async function czyPowiadamiac(uzytkownikId, typ) {
-  try {
-    const result = await db.query(
-      `SELECT ${typ} FROM admin_powiadomienia WHERE uzytkownik_id=$1`,
-      [uzytkownikId]
-    );
-    if (!result.rows[0]) return true;
-    return result.rows[0][typ] === true;
-  } catch {
-    return true;
-  }
-}
-
+// Admini, którzy chcą alertu danego typu. Alert idzie na ADMIN_EMAIL, więc brak emaila
+// w profilu admina nie może go wyciszyć.
 export async function adminowieDoPowiadomienia(typ) {
   try {
     const result = await db.query(
-      `SELECT u.id, u.email_enc FROM uzytkownicy u
-       WHERE u.rola = 'admin' AND u.email_enc IS NOT NULL
+      `SELECT u.id FROM uzytkownicy u
+       WHERE u.rola = 'admin'
          AND (
            NOT EXISTS (SELECT 1 FROM admin_powiadomienia p WHERE p.uzytkownik_id = u.id)
            OR EXISTS (SELECT 1 FROM admin_powiadomienia p WHERE p.uzytkownik_id = u.id AND p.${typ} = TRUE)
          )`
     );
-    return result.rows.map(r => ({ ...r, email: decryptField(r.email_enc) }));
+    return result.rows;
   } catch {
-    return [];
+    return [{ id: null }]; // błąd odczytu preferencji nie wycisza alertu
   }
 }

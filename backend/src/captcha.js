@@ -1,20 +1,16 @@
 import crypto from 'crypto';
 import sharp from 'sharp';
 
-const SECRET = () => process.env.JWT_SECRET || 'captcha-secret';
 const MAX_AGE_MS = 5 * 60 * 1000;
-const usedTokens = new Set(); // unieważnione tokeny
+const MAX_PROB = 3;
+const MAX_ZADAN = 10000;
+// Odpowiedź zostaje na serwerze — klient dostaje tylko losowy identyfikator zadania
+const zadania = new Map(); // token -> { answer, wygasa, proby }
 
-// Czyść stare tokeny co minutę żeby nie rosnąć bez końca
 setInterval(() => {
   const now = Date.now();
-  for (const t of usedTokens) {
-    const data = verifyToken(t);
-    if (!data) { usedTokens.delete(t); continue; }
-    const ts = parseInt(data.split('|')[1] || '0');
-    if (now - ts > MAX_AGE_MS) usedTokens.delete(t);
-  }
-}, 60 * 1000);
+  for (const [t, z] of zadania) if (z.wygasa < now) zadania.delete(t);
+}, 60 * 1000).unref();
 
 function generateTask() {
   const ops = ['+', '-', '*'];
@@ -27,27 +23,12 @@ function generateTask() {
   return { question: `${a} ${opStr} ${b} = ?`, answer };
 }
 
-// Podpisz token HMAC żeby nie można było sfałszować
-function signToken(data) {
-  const hmac = crypto.createHmac('sha256', SECRET()).update(data).digest('hex').slice(0, 16);
-  return `${data}.${hmac}`;
-}
-
-function verifyToken(token) {
-  if (!token) return false;
-  const lastDot = token.lastIndexOf('.');
-  if (lastDot < 0) return false;
-  const data = token.slice(0, lastDot);
-  const sig = token.slice(lastDot + 1);
-  const expected = crypto.createHmac('sha256', SECRET()).update(data).digest('hex').slice(0, 16);
-  return sig === expected ? data : false;
-}
-
 // GET /captcha/image — zwraca PNG + token w nagłówku
 export async function captchaImage(req, res) {
   const { question, answer } = generateTask();
-  const ts = Date.now();
-  const token = signToken(`${answer}|${ts}`);
+  const token = crypto.randomUUID();
+  if (zadania.size >= MAX_ZADAN) zadania.delete(zadania.keys().next().value); // najstarsze
+  zadania.set(token, { answer, wygasa: Date.now() + MAX_AGE_MS, proby: 0 });
 
   // Renderuj SVG → PNG przez sharp
   const w = 200, h = 64;
@@ -75,22 +56,11 @@ export async function captchaImage(req, res) {
 
 // Weryfikacja: token z obrazka + odpowiedź użytkownika
 export function verifyCaptcha(token, input) {
-  if (!token || !input) return false;
-  if (usedTokens.has(token)) return false; // już użyty
-  const data = verifyToken(token);
-  if (!data) return false;
-  const [answer, tsStr] = data.split('|');
-  const ts = parseInt(tsStr);
-  if (isNaN(ts) || Date.now() - ts > MAX_AGE_MS) return false;
-  if (parseInt(input) !== parseInt(answer)) return false;
-  usedTokens.add(token); // unieważnij token
-  return true;
-}
-
-export function requireCaptcha(req, res, next) {
-  const { captcha_token, captcha_answer } = req.body;
-  if (!verifyCaptcha(captcha_token, captcha_answer)) {
-    return res.status(400).json({ error: 'Nieprawidłowa odpowiedź CAPTCHA — odśwież i spróbuj ponownie' });
-  }
-  next();
+  const z = zadania.get(token);
+  if (!z || !input) return false;
+  if (z.wygasa < Date.now()) { zadania.delete(token); return false; }
+  const ok = Number(input) === z.answer;
+  // Jednorazowe po sukcesie, z limitem błędnych prób
+  if (ok || ++z.proby >= MAX_PROB) zadania.delete(token);
+  return ok;
 }

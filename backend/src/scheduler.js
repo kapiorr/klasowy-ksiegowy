@@ -4,9 +4,8 @@ import db from './db.js';
 import { encryptBackup } from './crypto.js';
 import { sendDailyReport } from './dailyReport.js';
 import { decryptField } from './fieldCrypto.js';
-import { sprawdzHIBP } from './hibp.js';
 
-const BACKUP_DIR = process.env.BACKUP_DIR || '/app/backups';
+export const BACKUP_DIR = process.env.BACKUP_DIR || '/app/backups';
 
 // Poziomy retencji:
 // daily   — codzienne, trzymane 7 dni
@@ -21,7 +20,7 @@ const RETENTION = {
   yearly:  8,
 };
 
-async function generateBackup() {
+export async function generateBackup() {
   const [ucznowie, skladki, skladkaUcznowie, wplaty, wyplatyRaw, uzytkownicy, wyplatyZalaczniki, adminPowiadomienia, blokady] = await Promise.all([
     db.query('SELECT * FROM ucznowie ORDER BY created_at'),
     db.query('SELECT * FROM skladki ORDER BY created_at'),
@@ -81,7 +80,10 @@ function cleanOldBackups() {
       .sort()
       .reverse(); // najnowsze pierwsze
 
-    const toDelete = files.slice(keep);
+    // Limit liczy dni, nie pliki — ręczne backupy z jednego dnia nie wypierają starszych
+    const dzien = nazwa => nazwa.slice(prefix.length, prefix.length + 10);
+    const zostaw = new Set([...new Set(files.map(dzien))].slice(0, keep));
+    const toDelete = files.filter(f => !zostaw.has(dzien(f)));
     toDelete.forEach(f => {
       fs.unlinkSync(path.join(BACKUP_DIR, f));
       console.log(`Usunieto stary backup (${type}): ${f}`);
@@ -99,8 +101,9 @@ function cleanOldBackups() {
 
 let isRunning = false;
 
+// Rzuca wyjątek przy niepowodzeniu — wywołujący decyduje, co z nim zrobić
 export async function runBackup(now = new Date()) {
-  if (isRunning) { console.log('Backup już trwa — pomijam'); return; }
+  if (isRunning) throw new Error('Backup już trwa');
   isRunning = true;
   try {
     if (!fs.existsSync(BACKUP_DIR)) {
@@ -108,7 +111,7 @@ export async function runBackup(now = new Date()) {
     }
 
     const type = backupType(now);
-    const datestamp = now.toISOString().replace(/T.*/, ''); // YYYY-MM-DD
+    const datestamp = now.toLocaleDateString('sv-SE'); // YYYY-MM-DD, czas lokalny jak w backupType
     const timestamp = now.toISOString().replace(/[:.]/g, '-').replace('T', '_').slice(0, 19);
     const filename = `backup-${type}-${datestamp}_${timestamp}.json`;
     const filepath = path.join(BACKUP_DIR, filename);
@@ -117,12 +120,10 @@ export async function runBackup(now = new Date()) {
     const backup = await generateBackup();
     const encrypted = encryptBackup(JSON.stringify(backup));
     const output = encrypted ?? backup;
-    fs.writeFileSync(filepath, JSON.stringify(output));
+    fs.writeFileSync(filepath, JSON.stringify(output), { mode: 0o600 });
     console.log(`Backup zapisany: ${filepath} (${(fs.statSync(filepath).size / 1024).toFixed(1)} KB)`);
 
     cleanOldBackups();
-  } catch (err) {
-    console.error('Blad backupu:', err.message);
   } finally {
     isRunning = false;
   }
@@ -139,57 +140,16 @@ function scheduleDaily() {
   const delay = next - now;
   console.log(`Nastepny backup zaplanowany na: ${next.toLocaleString('pl-PL')} (za ${Math.round(delay / 60000)} min)`);
 
+  const uruchom = () => runBackup().catch(err => console.error('Blad backupu:', err.message));
   setTimeout(() => {
-    runBackup();
-    setInterval(runBackup, 24 * 60 * 60 * 1000);
+    uruchom();
+    setInterval(uruchom, 24 * 60 * 60 * 1000);
   }, delay);
 }
 
 export function startScheduler() {
   scheduleDaily();
   scheduleDailyReport();
-  scheduleHibpCheck();
-}
-
-// Sprawdź HIBP raz na dobę dla wszystkich userów (bez pomijaj_hibp)
-// Sprawdza tylko tych którzy nie byli sprawdzani >24h
-async function runHibpCheck() {
-  try {
-    const result = await db.query(
-      `SELECT id, haslo_hash FROM uzytkownicy
-       WHERE pomijaj_hibp = FALSE
-         AND (hibp_sprawdzono_at IS NULL OR hibp_sprawdzono_at < NOW() - INTERVAL '24 hours')
-       LIMIT 50` // max 50 na raz żeby nie przeciążać API
-    );
-
-    for (const u of result.rows) {
-      // Nie mamy plaintext hasła — sprawdzamy hash SHA-1 który mamy w argon2
-      // Nie możemy sprawdzić HIBP bez plaintext hasła — oznaczamy jako sprawdzone
-      // HIBP sprawdzamy tylko przy zmianie hasła (mamy plaintext)
-      // Tu tylko resetujemy status dla tych bez wyniku
-      if (u.hibp_sprawdzono_at === null) {
-        await db.query(
-          'UPDATE uzytkownicy SET hibp_sprawdzono_at = NOW() WHERE id=$1',
-          [u.id]
-        );
-      }
-    }
-  } catch (err) {
-    console.error('Blad HIBP check:', err.message);
-  }
-}
-
-function scheduleHibpCheck() {
-  // Uruchom raz na dobę godzinę po backupie
-  const hour = (parseInt(process.env.BACKUP_HOUR ?? '5') + 1) % 24;
-  const now = new Date();
-  const next = new Date();
-  next.setHours(hour, 0, 0, 0);
-  if (next <= now) next.setDate(next.getDate() + 1);
-  setTimeout(() => {
-    runHibpCheck();
-    setInterval(runHibpCheck, 24 * 60 * 60 * 1000);
-  }, next - now);
 }
 
 // Raport dzienny — o 7:00

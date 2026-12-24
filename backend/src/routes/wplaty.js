@@ -16,8 +16,10 @@ router.get('/', requireAuth, async (req, res) => {
        FROM wplaty w
        LEFT JOIN ucznowie u ON u.id = w.uczen_id
        WHERE w.skladka_id = $1
+         AND ($2::boolean OR w.uczen_id IS NULL OR w.uczen_id = $3)
        ORDER BY w.data DESC, w.created_at DESC`,
-      [skladka_id]
+      // Rodzic (podglad) widzi tylko wpłaty ogólne i swojego dziecka
+      [skladka_id, req.user.rola !== 'podglad', req.user.uczen_id]
     );
     res.json(result.rows);
   } catch (err) {
@@ -60,6 +62,10 @@ router.post('/', requireKsiegowy, validateBody({
     if (s.rows[0]?.status !== 'aktywna') {
       return res.status(400).json({ error: 'Nie można dodać wpłaty do nieaktywnej składki' });
     }
+    if (uczen_id) {
+      const su = await db.query('SELECT 1 FROM skladka_ucznowie WHERE skladka_id=$1 AND uczen_id=$2', [skladka_id, uczen_id]);
+      if (su.rows.length === 0) return res.status(400).json({ error: 'Uczeń nie jest przypisany do tej składki' });
+    }
     const result = await db.query(
       'INSERT INTO wplaty (skladka_id, uczen_id, kwota, data, notatka) VALUES ($1,$2,$3,$4,$5) RETURNING *',
       [skladka_id, uczen_id || null, kwota, data || new Date().toISOString().split('T')[0], notatka || null]
@@ -80,21 +86,29 @@ router.post('/', requireKsiegowy, validateBody({
 });
 
 // PUT /wplaty/:id
-router.put('/:id', requireKsiegowy, async (req, res) => {
+router.put('/:id', requireKsiegowy, validateBody({
+  kwota: { type: 'number', required: true, min: 0.01, max: 99999 },
+  data: { type: 'string', max: 40 },
+  notatka: { type: 'string', max: 500 },
+}), async (req, res) => {
   const { kwota, data, notatka } = req.body;
   try {
     // Pobierz stare wartości przed aktualizacją
     const stara = await db.query(
-      `SELECT w.kwota, w.data, w.uczen_id, u.imie, u.nazwisko
-       FROM wplaty w LEFT JOIN ucznowie u ON u.id = w.uczen_id
+      `SELECT w.kwota, w.data, w.notatka, w.uczen_id, u.imie, u.nazwisko, s.status
+       FROM wplaty w JOIN skladki s ON s.id = w.skladka_id LEFT JOIN ucznowie u ON u.id = w.uczen_id
        WHERE w.id = $1`,
       [req.params.id]
     );
     const stareRow = stara.rows[0];
+    if (!stareRow) return res.status(404).json({ error: 'Nie znaleziono' });
+    if (stareRow.status !== 'aktywna') {
+      return res.status(400).json({ error: 'Składka nie jest aktywna — zmiany są zablokowane' });
+    }
 
     const result = await db.query(
-      'UPDATE wplaty SET kwota=$1, data=$2, notatka=$3 WHERE id=$4 RETURNING *',
-      [kwota, data, notatka || null, req.params.id]
+      'UPDATE wplaty SET kwota=$1, data=COALESCE($2, data), notatka=$3 WHERE id=$4 RETURNING *',
+      [kwota, data || null, notatka === undefined ? stareRow.notatka : notatka || null, req.params.id]
     );
     if (!result.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
 
@@ -104,12 +118,12 @@ router.put('/:id', requireKsiegowy, async (req, res) => {
     const staraKwota = stareRow ? parseFloat(stareRow.kwota).toFixed(2) : '?';
     const nowaKwota = parseFloat(kwota).toFixed(2);
     const staraData = stareRow?.data ? new Date(stareRow.data).toLocaleDateString('pl-PL') : '?';
-    const nowaData = data ? new Date(data).toLocaleDateString('pl-PL') : '?';
+    const nowaData = data ? new Date(data).toLocaleDateString('pl-PL') : staraData;
 
     const zmiany = [];
     if (staraKwota !== nowaKwota) zmiany.push(`kwota: ${staraKwota} → ${nowaKwota} zł`);
     if (staraData !== nowaData) zmiany.push(`data: ${staraData} → ${nowaData}`);
-    if (notatka !== undefined && notatka !== (stareRow?.notatka || '')) zmiany.push('notatka zmieniona');
+    if (notatka !== undefined && (notatka || '') !== (stareRow.notatka || '')) zmiany.push('notatka zmieniona');
 
     try {
       await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'edit_wplata', zasob: req.originalUrl,
@@ -127,7 +141,11 @@ router.put('/:id', requireKsiegowy, async (req, res) => {
 // DELETE /wplaty/:id
 router.delete('/:id', requireKsiegowy, async (req, res) => {
   try {
-    const del = await db.query('SELECT w.kwota, w.uczen_id, u.imie, u.nazwisko FROM wplaty w LEFT JOIN ucznowie u ON u.id=w.uczen_id WHERE w.id=$1', [req.params.id]);
+    const del = await db.query('SELECT w.kwota, w.uczen_id, u.imie, u.nazwisko, s.status FROM wplaty w JOIN skladki s ON s.id=w.skladka_id LEFT JOIN ucznowie u ON u.id=w.uczen_id WHERE w.id=$1', [req.params.id]);
+    if (!del.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
+    if (del.rows[0].status !== 'aktywna') {
+      return res.status(400).json({ error: 'Składka nie jest aktywna — zmiany są zablokowane' });
+    }
     await db.query('DELETE FROM wplaty WHERE id=$1', [req.params.id]);
     const dw = del.rows[0];
     const uczenInfo = dw?.imie ? `${dw.nazwisko} ${dw.imie}` : 'wpłata ogólna';

@@ -11,6 +11,7 @@ export const PASSWORD_POLICY = {
 export const SPECIAL_CHARS = '!@#$%^&*()_+-=[]{}|;:,.<>?';
 
 export function walidujSilnoscHasla(haslo) {
+  if (typeof haslo !== 'string') return ['hasło musi być tekstem'];
   const errors = [];
   if (!haslo || haslo.length < PASSWORD_POLICY.minLength)
     errors.push(`min. ${PASSWORD_POLICY.minLength} znaków`);
@@ -20,13 +21,9 @@ export function walidujSilnoscHasla(haslo) {
     errors.push('mała litera');
   if (PASSWORD_POLICY.requireDigit && !/[0-9]/.test(haslo))
     errors.push('cyfra');
-  if (PASSWORD_POLICY.requireSpecial && !/[!@#$%^&*()\-_=+\[\]{}|;:,.<>?]/.test(haslo))
+  if (PASSWORD_POLICY.requireSpecial && !/[!@#$%^&*()\-_=+[\]{}|;:,.<>?]/.test(haslo))
     errors.push('znak specjalny (!@#$%...)');
   return errors; // pusta tablica = hasło OK
-}
-
-export function hasloSpelniaWymagania(haslo) {
-  return walidujSilnoscHasla(haslo).length === 0;
 }
 
 export const PASSWORD_REQUIREMENTS_TEXT =
