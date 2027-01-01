@@ -1,18 +1,11 @@
 import { Router } from 'express';
 import db from '../db.js';
-import { requireAdmin } from '../middleware/auth.js';
-import { log } from '../logger.js';
+import { requireAdmin, requireStepUp } from '../middleware/auth.js';
+import { log, getIP } from '../logger.js';
+import { csvRow } from '../csv.js';
 
 const router = Router();
 
-function sanitizeCsv(val) {
-  const s = String(val ?? '');
-  // Neutralizuj wiodące znaki formuł Excela
-  if (s && ['=', '+', '-', '@', '\t', '\r'].includes(s[0])) {
-    return "'" + s;
-  }
-  return s;
-}
 
 
 // GET /logi?page=1&limit=100&akcja=&uzytkownik_id=&sukces=&od=&do=
@@ -91,20 +84,24 @@ router.post('/blokady/ip', requireAdmin, async (req, res) => {
       szczegoly: `Ręczna blokada IP: ${ip} na ${godziny}h`, sukces: true });
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Błąd serwera' });
   }
 });
 
 // PATCH /logi/blokady/:id/permanentna — ustaw blokadę permanentną
 router.patch('/blokady/:id/permanentna', requireAdmin, async (req, res) => {
   try {
-    await db.query(
-      "UPDATE blokady SET zablokowany_do = NULL, powod = 'Permanentna blokada przez admina' WHERE id=$1",
+    const r = await db.query(
+      "UPDATE blokady SET zablokowany_do = NULL, powod = 'Permanentna blokada przez admina' WHERE id=$1 RETURNING typ, wartosc",
       [req.params.id]
     );
+    if (r.rows[0]) {
+      await log({ uzytkownik_id: req.user.id, login_proba: req.user.login, ip: getIP(req),
+        akcja: 'blokada_permanentna', szczegoly: `Blokada permanentna ${r.rows[0].typ}: ${r.rows[0].wartosc}`, sukces: true });
+    }
     res.json({ ok: true });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    res.status(500).json({ error: 'Błąd serwera' });
   }
 });
 
@@ -123,7 +120,7 @@ router.delete('/blokady/:id', requireAdmin, async (req, res) => {
 });
 
 // GET /logi/export — eksport CSV
-router.get('/export', requireAdmin, async (req, res) => {
+router.get('/export', requireAdmin, requireStepUp, async (req, res) => {
   const { od, do: doDate } = req.query;
   const where = ['1=1'];
   const params = [];
@@ -143,17 +140,14 @@ router.get('/export', requireAdmin, async (req, res) => {
     const bom = '\uFEFF';
     const header = 'Data;Login;Login (próba);IP;Akcja;Zasób;Szczegóły;Sukces\n';
     const rows = result.rows.map(r =>
-      [
+      csvRow([
         new Date(r.created_at).toLocaleString('pl-PL'),
-        sanitizeCsv(r.login),
-        sanitizeCsv(r.login_proba),
-        r.ip || '',
-        sanitizeCsv(r.akcja),
-        sanitizeCsv(r.zasob),
-        sanitizeCsv(r.szczegoly),
+        r.login, r.login_proba, r.ip || '', r.akcja, r.zasob, r.szczegoly,
         r.sukces ? 'tak' : 'nie',
-      ].map(v => `"${String(v).replace(/"/g, '""')}"`).join(';')
+      ])
     ).join('\n');
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'eksport_logi', zasob: req.originalUrl,
+      szczegoly: `Wyeksportowano ${result.rows.length} wpisów logu` });
 
     res.setHeader('Content-Type', 'text/csv;charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="logi-${new Date().toISOString().split('T')[0]}.csv"`);

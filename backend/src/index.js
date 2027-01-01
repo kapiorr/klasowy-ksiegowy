@@ -17,6 +17,7 @@ import skladkiRouter from './routes/skladki.js';
 import wplatyRouter from './routes/wplaty.js';
 import wyplatyRouter from './routes/wyplaty.js';
 import backupRouter, { RESTORE_PATHS } from './routes/backup.js';
+import { jsonDomyslny, maWlasnyParser } from './bodyParsers.js';
 import logiRouter from './routes/logi.js';
 import statystykiRouter from './routes/statystyki.js';
 import raportRouter from './routes/raport.js';
@@ -46,9 +47,11 @@ app.use(cors({
   credentials: true, // wymagane dla httpOnly cookie
 }));
 
-// Odtwarzanie backupu ma własny, większy limit — parsowany dopiero PO autoryzacji (routes/backup.js)
-const zwyklyJson = express.json({ limit: '15mb' });
-app.use((req, res, next) => (RESTORE_PATHS.includes(req.path) ? next() : zwyklyJson(req, res, next)));
+// Domyślnie małe ciało JSON (100 KB). Odtwarzanie backupu (100 MB), wypłaty z załącznikami (15 MB)
+// i import CSV (1 MB) mają własne parsery, uruchamiane dopiero PO autoryzacji w routerach.
+app.use((req, res, next) => (
+  RESTORE_PATHS.includes(req.path) || maWlasnyParser(req) ? next() : jsonDomyslny(req, res, next)
+));
 app.use(cookieParser());
 
 // Globalny rate limit — 200 requestów / 15 min per IP
@@ -281,10 +284,11 @@ async function migrate() {
     `CREATE INDEX IF NOT EXISTS idx_wplaty_skladka_id ON wplaty(skladka_id)`,
     `CREATE INDEX IF NOT EXISTS idx_wplaty_uczen_id ON wplaty(uczen_id)`,
     `CREATE INDEX IF NOT EXISTS idx_wyplaty_skladka_id ON wyplaty(skladka_id)`,
-    `CREATE INDEX IF NOT EXISTS idx_skladka_ucznowie_skladka ON skladka_ucznowie(skladka_id)`,
+    // skladka_id pokrywa już klucz główny (skladka_id, uczen_id); indeksy logi_* są niżej (init.sql)
+    `DROP INDEX IF EXISTS idx_skladka_ucznowie_skladka`,
     `CREATE INDEX IF NOT EXISTS idx_skladka_ucznowie_uczen ON skladka_ucznowie(uczen_id)`,
-    `CREATE INDEX IF NOT EXISTS idx_logi_created_at ON logi(created_at DESC)`,
-    `CREATE INDEX IF NOT EXISTS idx_logi_uzytkownik ON logi(uzytkownik_id)`,
+    `DROP INDEX IF EXISTS idx_logi_created_at`,
+    `DROP INDEX IF EXISTS idx_logi_uzytkownik`,
     `ALTER TABLE uzytkownicy ADD COLUMN IF NOT EXISTS sessions_invalidated_at TIMESTAMPTZ`,
     // Zawsze aktualizuj constraint roli — bezpieczne bo DROP IF EXISTS
     `ALTER TABLE uzytkownicy DROP CONSTRAINT IF EXISTS uzytkownicy_rola_check`,
@@ -342,6 +346,7 @@ async function migrate() {
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS honeypot BOOLEAN NOT NULL DEFAULT TRUE`,
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS podejrzane_zapytania BOOLEAN NOT NULL DEFAULT TRUE`,
     `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS backup_nieautoryzowany BOOLEAN NOT NULL DEFAULT TRUE`,
+    `ALTER TABLE admin_powiadomienia ADD COLUMN IF NOT EXISTS backup_blad BOOLEAN NOT NULL DEFAULT TRUE`,
     `CREATE TABLE IF NOT EXISTS hibp_logi (
        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
        wycieklo BOOLEAN NOT NULL,

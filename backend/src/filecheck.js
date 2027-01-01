@@ -15,6 +15,17 @@ const ALLOWED_SIGNATURES = [
 
 const MAX_SIZE = 10 * 1024 * 1024; // 10 MB
 
+// Typy, które wolno zapisać i serwować jako załącznik
+export const DOZWOLONE_MIME = new Set(ALLOWED_SIGNATURES.map(s => s.mime));
+
+// Typ rozpoznany po magic bytes (null = niedozwolony). Używane przy odtwarzaniu backupu,
+// żeby podrobiony plik nie przemycił np. text/html jako załącznika.
+export function mimeZBajtow(buf) {
+  if (!buf || buf.length < 4) return null;
+  const sig = ALLOWED_SIGNATURES.find(s => s.bytes.every((b, i) => buf[i] === b));
+  return sig ? sig.mime : null;
+}
+
 export function validateFile(base64data, declaredMime, fileName) {
   if (!base64data) return { ok: true };
 

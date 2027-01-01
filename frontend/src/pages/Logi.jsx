@@ -1,6 +1,7 @@
 import DateInput from '../components/DateInput.jsx';
 import { useEffect, useState } from 'react';
 import { api, blokujIP, blokadaPermanentna } from '../api.js';
+import { fetchWithStepUp } from '../stepUp.js';
 
 const AKCJE_LABELS = {
   login_ok: '✓ Logowanie',
@@ -51,6 +52,20 @@ const AKCJE_LABELS = {
   anonimizuj_uczen: '🕶 Anonimizacja ucznia',
   eksport_uczen: '⬇ Eksport danych ucznia',
   push_test: '🔔 Test push',
+  eksport_logi: '⬇ Eksport logów',
+  eksport_uzytkownicy: '⬇ Eksport kont',
+  eksport_ucznowie: '⬇ Eksport uczniów',
+  eksport_raport: '⬇ Raport PDF',
+  pobranie_backup: '⬇ Pobranie backupu z dysku',
+  backup_reczny: '💾 Ręczny backup',
+  backup_nieudany: '⚠️ Backup nieudany',
+  mailing_podglad: '👁 Podgląd mailingu',
+  delete_zalacznik: '✕ Usunięcie załącznika',
+  mfa_wymuszone: '🔒 Wymuszenie MFA',
+  wymus_zmiane_hasla: '🔑 Wymuszenie zmiany hasła',
+  cofnij_wymuszenie_hasla: '🔑 Cofnięcie wymuszenia hasła',
+  blokada_permanentna: '🚫 Blokada permanentna',
+  reset_hasla_ustaw: '🔑 Hasło ustawione przez link',
 };
 
 const AKCJE_COLORS = {
@@ -68,6 +83,8 @@ const AKCJE_COLORS = {
   honeypot: 'text-red-600 font-700',
   auto_blokada_ip: 'text-red-600 font-700',
   backup_nieautoryzowany: 'text-red-600 font-700',
+  backup_nieudany: 'text-red-600 font-700',
+  blokada_permanentna: 'text-red-600 font-700',
   slabe_haslo: 'text-orange-500',
   sesja_uniewaznienie: 'text-amber-600',
   blokada_ip: 'text-rose-600',
@@ -158,23 +175,21 @@ export default function Logi() {
 
   useEffect(() => { load(); }, [page, filtry]);
 
-  const handleExport = () => {
+  const handleExport = async () => {
     const token = localStorage.getItem('token');
     const params = new URLSearchParams({ od: filtry.od, do: filtry.do });
-    const url = `/api/logi/export?${params}`;
-    const a = document.createElement('a');
-    a.href = url;
-    // Fetch with auth header
-    fetch(url, { headers: { Authorization: `Bearer ${token}` } })
-      .then(r => r.blob())
-      .then(blob => {
-        const u = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = u;
-        a.download = `logi-${new Date().toISOString().split('T')[0]}.csv`;
-        a.click();
-        URL.revokeObjectURL(u);
-      });
+    try {
+      // Eksport logów wymaga ponownego potwierdzenia tożsamości (step-up)
+      const r = await fetchWithStepUp(`/api/logi/export?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!r.ok) return;
+      const blob = await r.blob();
+      const u = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = u;
+      a.download = `logi-${new Date().toISOString().split('T')[0]}.csv`;
+      a.click();
+      URL.revokeObjectURL(u);
+    } catch { /* anulowano potwierdzenie */ }
   };
 
   const pages = Math.ceil(total / limit);
@@ -227,6 +242,21 @@ export default function Logi() {
                 <option value="auto_blokada_ip">Automatyczna blokada IP</option>
                 <option value="backup_nieautoryzowany">Backup bez uprawnień</option>
                 <option value="step_up_ok">Potwierdzenie tożsamości</option>
+                <option value="blokada_permanentna">Blokada permanentna</option>
+                <option value="reset_hasla_ustaw">Hasło ustawione przez link</option>
+                <option value="mfa_wymuszone">Wymuszenie MFA</option>
+                <option value="wymus_zmiane_hasla">Wymuszenie zmiany hasła</option>
+                <option value="cofnij_wymuszenie_hasla">Cofnięcie wymuszenia hasła</option>
+                <option value="eksport_logi">Eksport logów</option>
+                <option value="eksport_uzytkownicy">Eksport kont</option>
+                <option value="eksport_ucznowie">Eksport uczniów</option>
+                <option value="eksport_uczen">Eksport danych ucznia</option>
+                <option value="eksport_raport">Raport PDF</option>
+                <option value="pobranie_backup">Pobranie backupu z dysku</option>
+                <option value="backup_reczny">Ręczny backup</option>
+                <option value="backup_nieudany">Backup nieudany</option>
+                <option value="mailing_podglad">Podgląd mailingu</option>
+                <option value="delete_zalacznik">Usunięcie załącznika</option>
               </optgroup>
               <optgroup label="Backup">
                 <option value="export_backup">Eksport backup</option>

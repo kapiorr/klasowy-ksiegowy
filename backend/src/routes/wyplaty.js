@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { validateBody } from '../validate.js';
 import sharp from 'sharp';
-import { validateFile } from '../filecheck.js';
+import { validateFile, DOZWOLONE_MIME } from '../filecheck.js';
 import db from '../db.js';
-import { requireAuth, requireKsiegowy } from '../middleware/auth.js';
+import { requireAuth, requireKsiegowy, requireStepUp } from '../middleware/auth.js';
+import { jsonZalaczniki } from '../bodyParsers.js';
 import { log, getIP } from '../logger.js';
 
 const router = Router();
@@ -73,10 +74,10 @@ async function zapiszZalaczniki(client, wyplataId, zalaczniki) {
 }
 
 // Nagłówki HTTP nie przyjmują polskich znaków — pełna nazwa idzie w filename* (RFC 5987)
-function contentDisposition(nazwa) {
+function contentDisposition(nazwa, tryb = 'inline') {
   const ascii = nazwa.replace(/[^\x20-\x7e]|["\\]/g, '_');
   const utf8 = encodeURIComponent(nazwa.toWellFormed()).replace(/['()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-  return `inline; filename="${ascii}"; filename*=UTF-8''${utf8}`;
+  return `${tryb}; filename="${ascii}"; filename*=UTF-8''${utf8}`;
 }
 
 // Middleware: zmiany tylko, gdy składka wypłaty (:id) jest aktywna
@@ -91,7 +92,7 @@ async function tylkoAktywna(req, res, next) {
 }
 
 // POST /wyplaty
-router.post('/', requireKsiegowy, validateBody({
+router.post('/', requireKsiegowy, jsonZalaczniki, validateBody({
   skladka_id: { type: 'string', required: true },
   kwota: { type: 'number', required: true, min: 0.01, max: 99999 },
   opis: { type: 'string', required: true, max: 500 },
@@ -160,8 +161,11 @@ router.get('/:id/zalacznik/:zid', requireAuth, async (req, res) => {
 
     const row = result.rows[0];
     if (!row) return res.status(404).json({ error: 'Brak załącznika' });
-    res.setHeader('Content-Type', row.typ || 'application/octet-stream');
-    res.setHeader('Content-Disposition', contentDisposition(row.nazwa));
+    // Serwujemy tylko znane typy (obrazy/PDF); wszystko inne jako pobranie binarne
+    const bezpieczny = DOZWOLONE_MIME.has(row.typ);
+    res.setHeader('Content-Type', bezpieczny ? row.typ : 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Disposition', contentDisposition(row.nazwa, bezpieczny ? 'inline' : 'attachment'));
     res.send(row.dane);
   } catch (err) {
     res.status(500).json({ error: 'Błąd serwera' });
@@ -169,10 +173,14 @@ router.get('/:id/zalacznik/:zid', requireAuth, async (req, res) => {
 });
 
 // DELETE /wyplaty/:id/zalacznik/:zid
-router.delete('/:id/zalacznik/:zid', requireKsiegowy, tylkoAktywna, async (req, res) => {
+router.delete('/:id/zalacznik/:zid', requireKsiegowy, requireStepUp, tylkoAktywna, async (req, res) => {
   try {
-    await db.query('DELETE FROM wyplaty_zalaczniki WHERE id=$1 AND wyplata_id=$2',
+    const r = await db.query('DELETE FROM wyplaty_zalaczniki WHERE id=$1 AND wyplata_id=$2 RETURNING nazwa',
       [req.params.zid, req.params.id]);
+    if (r.rows[0]) {
+      await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'delete_zalacznik', zasob: req.originalUrl,
+        szczegoly: `Usunięto załącznik: ${r.rows[0].nazwa}` });
+    }
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Błąd serwera' });
@@ -180,7 +188,7 @@ router.delete('/:id/zalacznik/:zid', requireKsiegowy, tylkoAktywna, async (req, 
 });
 
 // PUT /wyplaty/:id — edycja wypłaty
-router.put('/:id', requireKsiegowy, validateBody({
+router.put('/:id', requireKsiegowy, jsonZalaczniki, validateBody({
   kwota: { type: 'number', required: true, min: 0.01, max: 99999 },
   opis: { type: 'string', required: true, max: 500 },
   data: { type: 'string', max: 40 },
@@ -236,7 +244,7 @@ router.put('/:id', requireKsiegowy, validateBody({
 });
 
 // DELETE /wyplaty/:id
-router.delete('/:id', requireKsiegowy, tylkoAktywna, async (req, res) => {
+router.delete('/:id', requireKsiegowy, requireStepUp, tylkoAktywna, async (req, res) => {
   try {
     const delW = await db.query('SELECT opis, kwota FROM wyplaty WHERE id=$1', [req.params.id]);
     await db.query('DELETE FROM wyplaty WHERE id=$1', [req.params.id]);

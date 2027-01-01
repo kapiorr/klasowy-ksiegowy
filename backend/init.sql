@@ -163,6 +163,7 @@ CREATE TABLE IF NOT EXISTS admin_powiadomienia (
   honeypot BOOLEAN NOT NULL DEFAULT TRUE,
   podejrzane_zapytania BOOLEAN NOT NULL DEFAULT TRUE,
   backup_nieautoryzowany BOOLEAN NOT NULL DEFAULT TRUE,
+  backup_blad BOOLEAN NOT NULL DEFAULT TRUE,
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 

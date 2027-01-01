@@ -9,4 +9,5 @@ RUN npm run build
 FROM openresty/openresty:1.31.8.1-alpine
 COPY --from=builder /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY proxy-api.conf /etc/nginx/snippets/proxy-api.conf
 EXPOSE 80

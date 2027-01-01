@@ -63,7 +63,9 @@ Browser → nginx/OpenResty (`frontend/nginx.conf`: static files, CSP, real clie
 
 Expected 403s (step-up, MFA setup) set `res.locals.oczekiwanaOdmowa` so they don't count toward the burst.
 
-The JSON body limit is 15 MB, except the restore routes in `RESTORE_PATHS` (`routes/backup.js`, 100 MB, parsed only after the auth guards), which must match `client_max_body_size` in `nginx.conf`.
+The JSON body limit is 100 KB (`bodyParsers.js`). Larger limits are per route and parsed only after the auth guards: withdrawals with attachments `POST/PUT /wyplaty` (15 MB) and the CSV imports (1 MB), both listed in `DUZE` in `bodyParsers.js`, plus the restore routes in `RESTORE_PATHS` (`routes/backup.js`, 100 MB). nginx allows 16 MB by default and 100 MB only in the restore `location` (`frontend/nginx.conf`); the proxy settings shared by `/api/` locations are in `frontend/proxy-api.conf`.
+
+**CSV**: use `csvRow` / `parseCsvLine` from `csv.js` (quoting plus neutralisation of formula characters). Exports of personal data, logs and CSV require step-up and are audit-logged.
 
 Withdrawal attachments are stored in Postgres as BYTEA and checked by magic bytes (`filecheck.js`).
 

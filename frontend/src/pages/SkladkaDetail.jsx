@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react';
+import { useEffect, useState, useMemo, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import { api, downloadRaportSkladkiPdf, mailingSkladka, mailingPodglad, getMailingConfig } from '../api.js';
 import { useDialog } from '../components/Dialog.jsx';
@@ -9,6 +9,9 @@ import { useAuth } from '../context/AuthContext.jsx';
 function ZalacznikItem({ wyplataId, z }) {
   const [url, setUrl] = useState(null);
   const [show, setShow] = useState(false);
+  const [blad, setBlad] = useState(false);
+  const urlRef = useRef(null);
+  const wTrakcie = useRef(null);
   const isImage = z.typ?.startsWith('image/');
 
   const formatRozmiar = (bytes) => {
@@ -18,27 +21,39 @@ function ZalacznikItem({ wyplataId, z }) {
     return ` (${(bytes / 1024 / 1024).toFixed(1)} MB)`;
   };
 
-  useEffect(() => {
+  // Plik (do 10 MB) pobieramy dopiero na żądanie: po najechaniu (podgląd obrazu) lub kliknięciu
+  const pobierz = () => {
+    if (urlRef.current) return Promise.resolve(urlRef.current);
+    if (wTrakcie.current) return wTrakcie.current;
     const token = localStorage.getItem('token');
-    let objectUrl = null, anulowano = false;
-    fetch(`/api/wyplaty/${wyplataId}/zalacznik/${z.id}`, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } })
+    wTrakcie.current = fetch(`/api/wyplaty/${wyplataId}/zalacznik/${z.id}`, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } })
       .then(r => { if (!r.ok) throw new Error('Błąd pobierania'); return r.blob(); })
-      .then(b => { if (!anulowano) setUrl(objectUrl = URL.createObjectURL(b)); })
-      .catch(() => {});
-    return () => { anulowano = true; if (objectUrl) URL.revokeObjectURL(objectUrl); };
-  }, [wyplataId, z.id, z.legacy]);
+      .then(b => { const u = URL.createObjectURL(b); urlRef.current = u; setUrl(u); return u; })
+      .catch(err => { setBlad(true); throw err; })
+      .finally(() => { wTrakcie.current = null; });
+    return wTrakcie.current;
+  };
+
+  useEffect(() => () => { if (urlRef.current) URL.revokeObjectURL(urlRef.current); }, []);
+
+  const otworz = async () => {
+    // okno otwieramy od razu (po kliknięciu), inaczej przeglądarki mobilne blokują wyskakujące okno
+    const okno = window.open('', '_blank');
+    try {
+      const u = await pobierz();
+      if (okno) { okno.opener = null; okno.location.href = u; }
+    } catch { okno?.close(); }
+  };
 
   return (
     <div className="relative inline-block mt-1"
-      onMouseEnter={() => setShow(true)}
+      onMouseEnter={() => { setShow(true); if (isImage) pobierz().catch(() => {}); }}
       onMouseLeave={() => setShow(false)}>
-      {url
-        ? <a href={url} target="_blank" rel="noopener noreferrer"
-            className="font-body text-xs text-sage-600 underline hover:text-sage-700 block">
-            📎 {z.nazwa}<span className="text-sage-400 no-underline">{formatRozmiar(z.rozmiar)}</span>
-          </a>
-        : <span className="font-body text-xs text-sage-400">📎 {z.nazwa}{formatRozmiar(z.rozmiar)}</span>
-      }
+      <button type="button" onClick={otworz}
+        className={`font-body text-xs underline block text-left ${blad ? 'text-rose-500' : 'text-sage-600 hover:text-sage-700'}`}>
+        📎 {z.nazwa}<span className="text-sage-400 no-underline">{formatRozmiar(z.rozmiar)}</span>
+        {blad && <span className="no-underline"> — błąd pobierania</span>}
+      </button>
       {show && isImage && url && (
         <div className="absolute bottom-full left-0 mb-2 z-50 pointer-events-none">
           <div className="bg-white border border-sage-200 rounded-xl shadow-xl p-1.5" style={{ width: '200px' }}>
