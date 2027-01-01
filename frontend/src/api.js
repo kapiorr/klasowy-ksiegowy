@@ -183,7 +183,7 @@ export const downloadRaportPdf = async (uwzglednijNieaktywne = false) => {
 
 export const downloadUczenEksport = async (id) => {
   const token = localStorage.getItem('token');
-  const res = await fetch(`/api/ucznowie/${id}/eksport`, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetchWithStepUp(`/api/ucznowie/${id}/eksport`, { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 401) { handleUnauthorized(); return; }
   if (!res.ok) throw new Error('Błąd eksportu');
   const blob = await res.blob();
@@ -195,7 +195,7 @@ export const downloadUczenEksport = async (id) => {
 
 export const downloadUczniowieCsv = async () => {
   const token = localStorage.getItem('token');
-  const res = await fetch('/api/ucznowie/export-csv', { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetchWithStepUp('/api/ucznowie/export-csv', { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 401) { handleUnauthorized(); return; }
   if (!res.ok) throw new Error('Błąd eksportu');
   const blob = await res.blob();
@@ -207,7 +207,7 @@ export const downloadUczniowieCsv = async () => {
 
 export const downloadUzytkownicyCsv = async () => {
   const token = localStorage.getItem('token');
-  const res = await fetch('/api/uzytkownicy/export-csv', { credentials: 'include', headers: { Authorization: `Bearer ${token}` } });
+  const res = await fetchWithStepUp('/api/uzytkownicy/export-csv', { headers: { Authorization: `Bearer ${token}` } });
   if (res.status === 401) { handleUnauthorized(); return; }
   if (!res.ok) throw new Error('Błąd eksportu');
   const blob = await res.blob();

@@ -70,7 +70,9 @@ test('token usuniętego admina i księgowy nie tworzą kont', async () => {
 });
 
 test('admin tworzy konto; nowy admin wymaga step-up', async () => {
-  const r = await api('POST', '/uzytkownicy', { token: admin.token, body: { login: 'nowa', haslo: HASLO, rola: 'ksiegowy', email: 'nowa@x.pl', telefon: '+48 500 600 701' } });
+  const bezStepUp = await api('POST', '/uzytkownicy', { token: admin.token, body: { login: 'nowa', haslo: HASLO, rola: 'ksiegowy', email: 'nowa@x.pl', telefon: '+48 500 600 701' } });
+  assert.equal(bezStepUp.json.step_up_required, true);
+  const r = await api('POST', '/uzytkownicy', { token: admin.token, stepUp: admin.id, body: { login: 'nowa', haslo: HASLO, rola: 'ksiegowy', email: 'nowa@x.pl', telefon: '+48 500 600 701' } });
   assert.equal(r.status, 201);
   assert.equal(r.json.telefon, '500 600 701');
   assert.equal('email_enc' in r.json, false);
@@ -343,6 +345,71 @@ test('dane kontaktowe: zapis bez klucza i migracja starych kolumn', async () => 
   assert.deepEqual([decryptField(b.email_enc), decryptField(b.telefon_enc), b.email, b.telefon], ['leg@x.pl', '111 222 333', null, null]);
 });
 
+
+// ── Przegląd bezpieczeństwa (paczki A i B) ───────────────────────────────────
+test('eksporty danych wymagają step-up i zostawiają ślad w logach; CSV jest cytowany', async () => {
+  await sql(`INSERT INTO ucznowie (imie, nazwisko) VALUES ('X','=1+1;Y')`);
+  for (const sciezka of ['/ucznowie/export-csv', '/uzytkownicy/export-csv', '/logi/export']) {
+    const token = sciezka.startsWith('/ucznowie') ? ksiegowy.token : admin.token;
+    const bez = await api('GET', sciezka, { token });
+    assert.equal(bez.json.step_up_required, true, sciezka);
+    const z = await api('GET', sciezka, { token, stepUp: token === admin.token ? admin.id : ksiegowy.id });
+    assert.equal(z.status, 200, sciezka);
+    if (sciezka.startsWith('/ucznowie')) assert.ok(z.json.includes(`"X";"'=1+1;Y"`), z.json);
+  }
+  for (const akcja of ['eksport_ucznowie', 'eksport_uzytkownicy', 'eksport_logi']) {
+    assert.ok((await sql('SELECT 1 FROM logi WHERE akcja=$1', [akcja])).length >= 1, akcja);
+  }
+});
+
+test('usuwanie wypłaty i załącznika wymaga step-up; załącznik o groźnym typie nie jest serwowany inline', async () => {
+  const [sk] = await sql(`INSERT INTO skladki (nazwa, kwota_na_osobe) VALUES ('Przeglad', 1) RETURNING id`);
+  const [w] = await sql(`INSERT INTO wyplaty (skladka_id, kwota, opis) VALUES ($1, 5, 'do usuniecia') RETURNING id`, [sk.id]);
+  const [z] = await sql(`INSERT INTO wyplaty_zalaczniki (wyplata_id, nazwa, typ, dane) VALUES ($1,'x.html','text/html',$2) RETURNING id`, [w.id, Buffer.from('<script>alert(1)</script>')]);
+  const r = await api('GET', `/wyplaty/${w.id}/zalacznik/${z.id}`, { token: ksiegowy.token });
+  assert.equal(r.headers.get('content-type'), 'application/octet-stream');
+  assert.match(r.headers.get('content-disposition'), /^attachment/);
+  assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
+  const opt = { token: ksiegowy.token };
+  assert.equal((await api('DELETE', `/wyplaty/${w.id}/zalacznik/${z.id}`, opt)).json.step_up_required, true);
+  assert.equal((await api('DELETE', `/wyplaty/${w.id}`, opt)).json.step_up_required, true);
+  assert.equal((await api('DELETE', `/wyplaty/${w.id}/zalacznik/${z.id}`, { ...opt, stepUp: ksiegowy.id })).status, 200);
+  assert.equal((await sql(`SELECT 1 FROM logi WHERE akcja='delete_zalacznik'`)).length >= 1, true);
+  assert.equal((await api('DELETE', `/wyplaty/${w.id}`, { ...opt, stepUp: ksiegowy.id })).status, 200);
+});
+
+test('wymuszenie zmiany hasła kończy sesje, a reset przez link ujawnia się dopiero po poprawnym haśle', async () => {
+  const u = await konto('wymuszony', 'ksiegowy');
+  const r = await api('PATCH', `/uzytkownicy/${u.id}/wymus-zmiane-hasla`, { token: admin.token });
+  assert.equal(r.status, 200);
+  assert.equal((await api('GET', '/uzytkownicy/me', { token: u.token })).status, 401);
+  assert.equal((await sql(`SELECT 1 FROM logi WHERE akcja='wymus_zmiane_hasla'`)).length >= 1, true);
+
+  const v = await konto('oczekujacy', 'ksiegowy');
+  await sql('UPDATE uzytkownicy SET awaiting_password_reset=TRUE WHERE id=$1', [v.id]);
+  const zle = await zaloguj('oczekujacy', 'Zle-Haslo-999!');
+  assert.equal(zle.status, 401);
+  assert.equal(zle.json.awaiting_reset, undefined);
+  const dobre = await zaloguj('oczekujacy');
+  assert.equal(dobre.status, 403);
+  assert.equal(dobre.json.awaiting_reset, true);
+});
+
+test('zwykłe żądania mają mały limit body; wypłaty z załącznikami większy, ale dopiero po autoryzacji', async () => {
+  const duze = 'a'.repeat(200 * 1024);
+  assert.equal((await api('POST', '/wplaty', { token: ksiegowy.token, body: { x: duze } })).status, 413);
+  // bez tokenu duże body wypłaty nie jest w ogóle parsowane
+  assert.equal((await api('POST', '/wyplaty', { body: { x: duze } })).status, 401);
+  const r = await api('POST', '/wyplaty', { token: ksiegowy.token, body: { skladka_id: skladka.id, kwota: 1, opis: 'duze', zalaczniki: [{ nazwa: 'a.pdf', typ: 'application/pdf', dane: pdf }], x: duze } });
+  assert.equal(r.status, 201);
+});
+
+test('alert o nieudanym backupie jest zapisany w ustawieniach powiadomień', async () => {
+  const r = await api('GET', '/powiadomienia/admin', { token: admin.token });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.backup_blad, true);
+});
+
 // ── Backup (na końcu — odtworzenie zastępuje dane) ───────────────────────────
 test('retencja liczy dni, a błąd backupu jest zgłaszany', async () => {
   const dir = process.env.BACKUP_DIR;
@@ -365,10 +432,21 @@ test('eksport i import pojedynczej składki', async () => {
   assert.equal((await sql('SELECT 1 FROM wplaty WHERE skladka_id=$1', [skladka.id])).length, 3);
 });
 
+test('odtwarzanie składki: typ załącznika wynika z bajtów pliku, a nie z backupu', async () => {
+  const opt = { token: admin.token, stepUp: admin.id };
+  const e = await api('GET', `/backup/skladka/${skladka.id}`, opt);
+  const dane = JSON.parse(JSON.stringify(e.json));
+  const [w] = dane.data.wyplaty;
+  dane.data.wyplaty_zalaczniki = [{ id: '11111111-1111-4111-8111-111111111111', wyplata_id: w.id, nazwa: 'zly.html', typ: 'application/pdf', dane_b64: Buffer.from('<script>1</script>').toString('base64'), created_at: new Date().toISOString() }];
+  const r = await api('POST', '/backup/skladka/restore', { ...opt, body: dane });
+  assert.equal(r.status, 500);
+  assert.match(r.json.error, /niedozwolony typ/);
+});
+
 test('pełny backup powyżej 15 MB wraca kompletny; bez uprawnień nie jest parsowany', async () => {
   const opt = { token: admin.token, stepUp: admin.id };
   const [w] = await sql('SELECT id FROM wyplaty LIMIT 1');
-  await sql(`INSERT INTO wyplaty_zalaczniki (wyplata_id, nazwa, typ, dane) VALUES ($1,'duzy.pdf','application/pdf',$2)`, [w.id, Buffer.alloc(13 * 1024 * 1024, 1)]);
+  await sql(`INSERT INTO wyplaty_zalaczniki (wyplata_id, nazwa, typ, dane) VALUES ($1,'duzy.pdf','application/pdf',$2)`, [w.id, Buffer.concat([Buffer.from('%PDF-1.4'), Buffer.alloc(13 * 1024 * 1024 - 8, 1)])]);
   await sql(`INSERT INTO blokady (typ, wartosc) VALUES ('ip','6.6.6.6')`);
   const b = await api('GET', '/backup', opt);
   assert.ok(JSON.stringify(b.json).length > 16 * 1024 * 1024);

@@ -4,6 +4,7 @@ import db from './db.js';
 import { encryptBackup } from './crypto.js';
 import { sendDailyReport } from './dailyReport.js';
 import { decryptField } from './fieldCrypto.js';
+import { log } from './logger.js';
 
 export const BACKUP_DIR = process.env.BACKUP_DIR || '/app/backups';
 
@@ -29,7 +30,7 @@ export async function generateBackup() {
     db.query('SELECT id, skladka_id, kwota, opis, data, created_at FROM wyplaty ORDER BY created_at'),
     db.query('SELECT id, login, haslo_hash, imie, nazwisko, rola, email_enc, email_hmac, telefon_enc, sms_powiadomienia, pomijaj_hibp, hibp_wycieklo, hibp_sprawdzono_at, hibp_dismissed_at, haslo_slabe, haslo_slabe_dismissed_at, uczen_id, mfa_secret, mfa_enabled, mfa_backup_codes, mfa_wymuszone, force_password_change, awaiting_password_reset, sessions_invalidated_at, created_at FROM uzytkownicy ORDER BY created_at'),
     db.query(`SELECT id, wyplata_id, nazwa, typ, encode(dane, 'base64') AS dane_b64, created_at FROM wyplaty_zalaczniki ORDER BY created_at`),
-    db.query('SELECT uzytkownik_id, login_fail, login_blocked, mfa_fail, captcha_fail, reset_hasla, masowy_mailing, restore_backup, hibp_wyciekle, raport_dzienny, honeypot, podejrzane_zapytania, backup_nieautoryzowany FROM admin_powiadomienia'),
+    db.query('SELECT uzytkownik_id, login_fail, login_blocked, mfa_fail, captcha_fail, reset_hasla, masowy_mailing, restore_backup, hibp_wyciekle, raport_dzienny, honeypot, podejrzane_zapytania, backup_nieautoryzowany, backup_blad FROM admin_powiadomienia'),
     db.query('SELECT typ, wartosc, powod, zablokowany_do FROM blokady'),
   ]);
 
@@ -140,7 +141,13 @@ function scheduleDaily() {
   const delay = next - now;
   console.log(`Nastepny backup zaplanowany na: ${next.toLocaleString('pl-PL')} (za ${Math.round(delay / 60000)} min)`);
 
-  const uruchom = () => runBackup().catch(err => console.error('Blad backupu:', err.message));
+  const uruchom = () => runBackup().catch(async err => {
+    console.error('Blad backupu:', err.message);
+    // Nieudany backup nie może przejść bez echa — zapis w logu i mail do admina
+    await log({ akcja: 'backup_nieudany', zasob: 'scheduler', sukces: false, szczegoly: `Automatyczny backup nie powiódł się: ${err.message}` }).catch(() => {});
+    const { sendAdminAlert } = await import('./mailer.js');
+    await sendAdminAlert(null, 'serwer', [{ typ: 'Backup', wartosc: `Automatyczny backup nie powiódł się: ${err.message}` }], 'backup_blad');
+  });
   setTimeout(() => {
     uruchom();
     setInterval(uruchom, 24 * 60 * 60 * 1000);

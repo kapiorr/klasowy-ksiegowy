@@ -10,7 +10,7 @@ import {
   hashHaslo, verifyHaslo, generateResetToken, hashResetToken, verifyTotpCode,
   encryptMfaSecret, decryptMfaSecret, hashBackupCode, verifyBackupCode,
 } from '../crypto.js';
-import { walidujHasloHIBP, sprawdzHIBP } from '../hibp.js';
+import { sprawdzHIBP, sprawdzHasloHIBP } from '../hibp.js';
 import { hmacField } from '../fieldCrypto.js';
 import { walidujSilnoscHasla, PASSWORD_REQUIREMENTS_TEXT } from '../passwordPolicy.js';
 import { verifyCaptcha } from '../captcha.js';
@@ -177,14 +177,15 @@ async function zaloguj(req, res, { userId, klucz, login, haslo, mfa_kod }) {
       return res.status(401).json({ error: 'Nieprawidłowy login lub hasło' });
     }
 
-    // Sprawdź czy czeka na reset hasła przez link — przed weryfikacją hasła
-    if (user.awaiting_password_reset) {
-      return res.status(403).json({ awaiting_reset: true, error: 'Zmiana hasła możliwa tylko przez link wysłany na email.' });
-    }
-
     if (!await verifyHaslo(haslo, user.haslo_hash)) {
       await nieudanaProba({ user, klucz, ip, szczegoly: 'Złe hasło' });
       return res.status(401).json({ error: 'Nieprawidłowy login lub hasło' });
+    }
+
+    // Czeka na reset hasła przez link — informujemy dopiero po poprawnym haśle
+    // (inaczej dowolna osoba mogłaby sprawdzić, że konto istnieje i jest w trybie resetu)
+    if (user.awaiting_password_reset) {
+      return res.status(403).json({ awaiting_reset: true, error: 'Zmiana hasła możliwa tylko przez link wysłany na email.' });
     }
 
     if (user.mfa_enabled) {
@@ -272,11 +273,10 @@ router.post('/zmien-haslo', requireAuth, (req, res) => poKolei(req.user.login, a
     }
 
     // Sprawdź HIBP przed zmianą — zablokuj jeśli wyciekłe (chyba że pomijaj_hibp)
-    const hibpBlokada1 = await walidujHasloHIBP(nowe_haslo, user.pomijaj_hibp);
+    const { blad: hibpBlokada1, wynik: hibpW1 } = await sprawdzHasloHIBP(nowe_haslo, user.pomijaj_hibp);
     if (hibpBlokada1) return res.status(400).json({ error: hibpBlokada1 });
 
     const haslo_hash = await hashHaslo(nowe_haslo);
-    const hibpW1 = await sprawdzHIBP(nowe_haslo);
     await db.query(
       `UPDATE uzytkownicy SET haslo_hash=$1, hibp_wycieklo=$2, hibp_sprawdzono_at=NOW(), hibp_dismissed_at=NULL, haslo_slabe=FALSE,
         sessions_invalidated_at=date_trunc('second', NOW()) WHERE id=$3`,
@@ -364,12 +364,10 @@ router.post('/reset-hasla/ustaw', async (req, res) => {
     return res.status(400).json({ error: `Hasło nie spełnia wymagań: ${silnoscBledow.join(', ')}. Wymagania: ${PASSWORD_REQUIREMENTS_TEXT}` });
   }
 
-    const hibpBlokada2 = await walidujHasloHIBP(nowe_haslo, userHibp.rows[0]?.pomijaj_hibp);
+    const { blad: hibpBlokada2, wynik: hibpW2 } = await sprawdzHasloHIBP(nowe_haslo, userHibp.rows[0]?.pomijaj_hibp);
     if (hibpBlokada2) return res.status(400).json({ error: hibpBlokada2 });
 
     const haslo_hash = await hashHaslo(nowe_haslo);
-
-    const hibpW2 = await sprawdzHIBP(nowe_haslo);
     // Atomowe zużycie tokenu — z dwóch równoległych żądań wygra jedno
     const zuzyty = await db.query(
       'UPDATE tokeny_reset SET wykorzystany=TRUE WHERE id=$1 AND wykorzystany=FALSE AND wygasa_o>NOW()',
@@ -381,6 +379,8 @@ router.post('/reset-hasla/ustaw', async (req, res) => {
       [haslo_hash, hibpW2?.wyciekło ?? null, tokenRow.uzytkownik_id]
     );
     await db.query('UPDATE tokeny_reset SET wykorzystany=TRUE WHERE uzytkownik_id=$1', [tokenRow.uzytkownik_id]);
+    await log({ uzytkownik_id: tokenRow.uzytkownik_id, ip: getIP(req), akcja: 'reset_hasla_ustaw', sukces: true,
+      szczegoly: 'Hasło ustawione przez link resetu, sesje zakończone' });
 
     res.json({ ok: true });
   } catch (err) {
@@ -522,11 +522,10 @@ router.post('/wymuszona-zmiana-hasla', async (req, res) => {
     return res.status(400).json({ error: `Hasło nie spełnia wymagań: ${silnoscBledow.join(', ')}. Wymagania: ${PASSWORD_REQUIREMENTS_TEXT}` });
   }
 
-    const hibpBlokada3 = await walidujHasloHIBP(nowe_haslo, user.pomijaj_hibp);
+    const { blad: hibpBlokada3, wynik: hibpWynikW } = await sprawdzHasloHIBP(nowe_haslo, user.pomijaj_hibp);
     if (hibpBlokada3) return res.status(400).json({ error: hibpBlokada3 });
 
     const haslo_hash = await hashHaslo(nowe_haslo);
-    const hibpWynikW = await sprawdzHIBP(nowe_haslo);
     await db.query(
       `UPDATE uzytkownicy SET haslo_hash=$1, force_password_change=FALSE,
         hibp_wycieklo=$2, hibp_sprawdzono_at=NOW(), hibp_dismissed_at=NULL, haslo_slabe=FALSE,

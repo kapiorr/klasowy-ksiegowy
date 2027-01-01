@@ -8,6 +8,7 @@ import { sendAdminAlert } from '../mailer.js';
 import { getIP } from '../logger.js';
 import { encryptBackup, decryptBackup } from '../crypto.js';
 import { encryptField, hmacField } from '../fieldCrypto.js';
+import { mimeZBajtow } from '../filecheck.js';
 
 const router = Router();
 
@@ -112,11 +113,14 @@ router.post('/restore', requireAdmin, requireStepUp, duzyJson, async (req, res) 
     for (const z of (payload.data.wyplaty_zalaczniki || [])) {
       const dane = z.dane_b64 ? Buffer.from(z.dane_b64, 'base64') : null;
       if (!dane) continue;
+      // Typ ustalamy z zawartości pliku, nie z pola w backupie (ochrona przed podrobionym typem)
+      const typ = mimeZBajtow(dane);
+      if (!typ) throw new Error(`Załącznik "${z.nazwa}" ma niedozwolony typ pliku`);
       await client.query(
         `INSERT INTO wyplaty_zalaczniki (id, wyplata_id, nazwa, typ, dane, created_at)
          VALUES ($1,$2,$3,$4,$5,$6)
          ON CONFLICT (id) DO NOTHING`,
-        [z.id, z.wyplata_id, z.nazwa, z.typ, dane, z.created_at]
+        [z.id, z.wyplata_id, z.nazwa, typ, dane, z.created_at]
       );
     }
     for (const r of uzytkownicy) {
@@ -162,15 +166,15 @@ router.post('/restore', requireAdmin, requireStepUp, duzyJson, async (req, res) 
     // Przywróć preferencje powiadomień admina — PO użytkownikach (FK CASCADE)
     for (const p of (payload.data.admin_powiadomienia || [])) {
       await client.query(
-        `INSERT INTO admin_powiadomienia (uzytkownik_id, login_fail, login_blocked, mfa_fail, captcha_fail, reset_hasla, masowy_mailing, restore_backup, hibp_wyciekle, raport_dzienny, honeypot, podejrzane_zapytania, backup_nieautoryzowany)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+        `INSERT INTO admin_powiadomienia (uzytkownik_id, login_fail, login_blocked, mfa_fail, captcha_fail, reset_hasla, masowy_mailing, restore_backup, hibp_wyciekle, raport_dzienny, honeypot, podejrzane_zapytania, backup_nieautoryzowany, backup_blad)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
          ON CONFLICT (uzytkownik_id) DO UPDATE SET
            login_fail=EXCLUDED.login_fail, login_blocked=EXCLUDED.login_blocked,
            mfa_fail=EXCLUDED.mfa_fail, captcha_fail=EXCLUDED.captcha_fail,
            reset_hasla=EXCLUDED.reset_hasla, masowy_mailing=EXCLUDED.masowy_mailing,
            restore_backup=EXCLUDED.restore_backup, hibp_wyciekle=EXCLUDED.hibp_wyciekle, raport_dzienny=EXCLUDED.raport_dzienny, honeypot=EXCLUDED.honeypot,
-           podejrzane_zapytania=EXCLUDED.podejrzane_zapytania, backup_nieautoryzowany=EXCLUDED.backup_nieautoryzowany`,
-        [p.uzytkownik_id, p.login_fail, p.login_blocked, p.mfa_fail, p.captcha_fail ?? true, p.reset_hasla, p.masowy_mailing, p.restore_backup, p.hibp_wyciekle, p.raport_dzienny ?? false, p.honeypot ?? true, p.podejrzane_zapytania ?? true, p.backup_nieautoryzowany ?? true]
+           podejrzane_zapytania=EXCLUDED.podejrzane_zapytania, backup_nieautoryzowany=EXCLUDED.backup_nieautoryzowany, backup_blad=EXCLUDED.backup_blad`,
+        [p.uzytkownik_id, p.login_fail, p.login_blocked, p.mfa_fail, p.captcha_fail ?? true, p.reset_hasla, p.masowy_mailing, p.restore_backup, p.hibp_wyciekle, p.raport_dzienny ?? false, p.honeypot ?? true, p.podejrzane_zapytania ?? true, p.backup_nieautoryzowany ?? true, p.backup_blad ?? true]
       );
     }
 
@@ -357,10 +361,12 @@ router.post('/skladka/restore', requireAdmin, requireStepUp, duzyJson, async (re
     for (const z of wyplaty_zalaczniki) {
       const dane = z.dane_b64 ? Buffer.from(z.dane_b64, 'base64') : null;
       if (!dane) continue;
+      const typ = mimeZBajtow(dane);
+      if (!typ) throw new Error(`Załącznik "${z.nazwa}" ma niedozwolony typ pliku`);
       await client.query(
         `INSERT INTO wyplaty_zalaczniki (id, wyplata_id, nazwa, typ, dane, created_at)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (id) DO NOTHING`,
-        [z.id, z.wyplata_id, z.nazwa, z.typ, dane, z.created_at]
+        [z.id, z.wyplata_id, z.nazwa, typ, dane, z.created_at]
       );
     }
 

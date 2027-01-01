@@ -423,6 +423,7 @@ function PowiadomieniaSekcja() {
     { key: 'honeypot', label: '🍯 Trafienie w honeypot (skanowanie endpointów) — IP jest blokowane automatycznie' },
     { key: 'podejrzane_zapytania', label: '🚫 Automatyczna blokada IP po serii podejrzanych zapytań (404/401/403)' },
     { key: 'backup_nieautoryzowany', label: '🔒 Próba pobrania / odtworzenia backupu przez osobę bez uprawnień admina' },
+    { key: 'backup_blad', label: '⚠️ Automatyczny backup się nie powiódł' },
   ];
 
   useEffect(() => {

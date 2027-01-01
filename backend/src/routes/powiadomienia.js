@@ -18,6 +18,7 @@ const DOMYSLNE = {
   honeypot: true,
   podejrzane_zapytania: true,
   backup_nieautoryzowany: true,
+  backup_blad: true,
 };
 
 // GET /powiadomienia/admin — pobierz preferencje zalogowanego admina

@@ -41,6 +41,16 @@ export async function sprawdzHIBP(haslo) {
   }
 }
 
+// Jedno zapytanie do HIBP: zwraca { blad, wynik } — blad to komunikat blokujący (lub null),
+// wynik służy do zapisania statusu hasła. pomijaj: true = nie blokuj, ale zapisz wynik.
+export async function sprawdzHasloHIBP(haslo, pomijaj = false) {
+  const wynik = await sprawdzHIBP(haslo);
+  const blad = !pomijaj && wynik?.wyciekło
+    ? `To hasło figuruje ${wynik.liczba.toLocaleString('pl-PL')} razy w bazach wyciekłych haseł — wybierz inne`
+    : null;
+  return { blad, wynik };
+}
+
 // Pomocnicza — używana w endpointach
 // pomijaj: true gdy admin świadomie pomija sprawdzenie
 export async function walidujHasloHIBP(haslo, pomijaj = false) {

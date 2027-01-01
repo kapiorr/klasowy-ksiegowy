@@ -5,7 +5,9 @@ import { walidujHasloHIBP } from '../hibp.js';
 import { encryptField, decryptField, hmacField } from '../fieldCrypto.js';
 import { walidujSilnoscHasla, PASSWORD_REQUIREMENTS_TEXT } from '../passwordPolicy.js';
 import { requireAuth, requireKsiegowy, requireAdmin, requireStepUp, hasStepUp } from '../middleware/auth.js';
+import { jsonImport } from '../bodyParsers.js';
 import { log, getIP } from '../logger.js';
+import { csvRow, parseCsvLine } from '../csv.js';
 import { sendWelcome } from '../mailer.js';
 import crypto from 'crypto';
 
@@ -18,14 +20,6 @@ function decryptUser(u) {
 }
 
 
-function sanitizeCsv(val) {
-  const s = String(val ?? '');
-  // Neutralizuj wiodące znaki formuł Excela
-  if (s && ['=', '+', '-', '@', '\t', '\r'].includes(s[0])) {
-    return "'" + s;
-  }
-  return s;
-}
 
 
 function formatTelefon(tel) {
@@ -83,7 +77,7 @@ router.post('/', requireAdmin, async (req, res) => {
 
   try {
     // Tworzenie konta admina wymaga świeżego potwierdzenia tożsamości
-    if (rola === 'admin' && !hasStepUp(req)) return odmowaStepUp(res);
+    if ((rola === 'admin' || rola === 'ksiegowy') && !hasStepUp(req)) return odmowaStepUp(res);
     if (rola === 'podglad' && !uczen_id) {
       return res.status(400).json({ error: 'Rola "Podgląd" wymaga przypisania ucznia' });
     }
@@ -324,7 +318,10 @@ router.patch('/:id/reset-mfa', requireAdmin, requireStepUp, async (req, res) => 
 router.patch('/:id/mfa-wymuszone', requireAdmin, async (req, res) => {
   const { wymuszone } = req.body;
   try {
-    await db.query('UPDATE uzytkownicy SET mfa_wymuszone=$1 WHERE id=$2', [!!wymuszone, req.params.id]);
+    const r = await db.query('UPDATE uzytkownicy SET mfa_wymuszone=$1 WHERE id=$2 RETURNING login', [!!wymuszone, req.params.id]);
+    if (!r.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'mfa_wymuszone', zasob: req.originalUrl,
+      szczegoly: `${r.rows[0].login} | wymuszenie MFA: ${wymuszone ? 'włączone' : 'wyłączone'}` });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Błąd serwera' });
@@ -334,7 +331,12 @@ router.patch('/:id/mfa-wymuszone', requireAdmin, async (req, res) => {
 // PATCH /uzytkownicy/:id/wymus-zmiane-hasla
 router.patch('/:id/wymus-zmiane-hasla', requireAdmin, async (req, res) => {
   try {
-    await db.query('UPDATE uzytkownicy SET force_password_change=TRUE WHERE id=$1', [req.params.id]);
+    // Kończy też otwarte sesje — inaczej wymuszenie zadziała dopiero po ponownym logowaniu
+    const r = await db.query(
+      'UPDATE uzytkownicy SET force_password_change=TRUE, sessions_invalidated_at=NOW() WHERE id=$1 RETURNING login', [req.params.id]);
+    if (!r.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'wymus_zmiane_hasla', zasob: req.originalUrl,
+      szczegoly: `${r.rows[0].login} | wymuszona zmiana hasła, sesje zakończone` });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Błąd serwera' });
@@ -344,7 +346,10 @@ router.patch('/:id/wymus-zmiane-hasla', requireAdmin, async (req, res) => {
 // PATCH /uzytkownicy/:id/cofnij-wymuszenie-hasla
 router.patch('/:id/cofnij-wymuszenie-hasla', requireAdmin, async (req, res) => {
   try {
-    await db.query('UPDATE uzytkownicy SET force_password_change=FALSE WHERE id=$1', [req.params.id]);
+    const r = await db.query('UPDATE uzytkownicy SET force_password_change=FALSE WHERE id=$1 RETURNING login', [req.params.id]);
+    if (!r.rows[0]) return res.status(404).json({ error: 'Nie znaleziono' });
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'cofnij_wymuszenie_hasla', zasob: req.originalUrl,
+      szczegoly: `${r.rows[0].login} | cofnięto wymuszenie zmiany hasła` });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: 'Błąd serwera' });
@@ -370,7 +375,7 @@ router.delete('/:id', requireAdmin, requireStepUp, async (req, res) => {
 
 // POST /uzytkownicy/import-csv
 // CSV: login;haslo;rola;email;imie;nazwisko;telefon;sms_powiadomienia
-router.post('/import-csv', requireAdmin, requireStepUp, async (req, res) => {
+router.post('/import-csv', requireAdmin, requireStepUp, jsonImport, async (req, res) => {
   const { csv } = req.body;
   if (typeof csv !== 'string' || !csv.trim()) return res.status(400).json({ error: 'Brak danych CSV' });
 
@@ -384,7 +389,7 @@ router.post('/import-csv', requireAdmin, requireStepUp, async (req, res) => {
   try {
     await client.query('BEGIN');
     for (let i = 0; i < dataLines.length; i++) {
-      const cols = dataLines[i].split(';').map(s => s.trim().replace(/^"|"$/g, ''));
+      const cols = parseCsvLine(dataLines[i]);
       const [
         login = '', haslo = '', rola = 'podglad',
         email = '', imie = '', nazwisko = '',
@@ -492,7 +497,7 @@ router.post('/:id/wyslij-zaproszenie', requireAdmin, requireStepUp, async (req, 
 });
 
 // GET /uzytkownicy/export-csv
-router.get('/export-csv', requireKsiegowy, async (req, res) => {
+router.get('/export-csv', requireKsiegowy, requireStepUp, async (req, res) => {
   try {
     const result = await db.query(
       `SELECT u.login, u.imie, u.nazwisko, u.rola, u.email_enc, u.email_hmac, u.telefon_enc, u.sms_powiadomienia,
@@ -503,17 +508,14 @@ router.get('/export-csv', requireKsiegowy, async (req, res) => {
     );
     const bom = '\uFEFF';
     const header = 'Login;Imie;Nazwisko;Rola;Email;Telefon;SMS_powiadomienia;Uczen_imie;Uczen_nazwisko\n';
-    const rows = result.rows.map(r => [
-      sanitizeCsv(r.login),
-      sanitizeCsv(r.imie),
-      sanitizeCsv(r.nazwisko),
-      sanitizeCsv(r.rola),
-      sanitizeCsv(decryptField(r.email_enc)),
-      sanitizeCsv(decryptField(r.telefon_enc)),
+    const rows = result.rows.map(r => csvRow([
+      r.login, r.imie, r.nazwisko, r.rola,
+      decryptField(r.email_enc), decryptField(r.telefon_enc),
       r.sms_powiadomienia ? 'tak' : 'nie',
-      sanitizeCsv(r.uczen_imie),
-      sanitizeCsv(r.uczen_nazwisko),
-    ].join(';')).join('\n');
+      r.uczen_imie, r.uczen_nazwisko,
+    ])).join('\n');
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'eksport_uzytkownicy', zasob: req.originalUrl,
+      szczegoly: `Wyeksportowano ${result.rows.length} kont` });
     res.setHeader('Content-Type', 'text/csv;charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="uzytkownicy-${new Date().toISOString().split('T')[0]}.csv"`);
     res.send(bom + header + rows);

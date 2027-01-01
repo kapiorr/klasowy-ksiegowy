@@ -3,19 +3,13 @@ import { validateBody } from '../validate.js';
 
 import db from '../db.js';
 import { requireAuth, requireKsiegowy, requireStepUp } from '../middleware/auth.js';
+import { jsonImport } from '../bodyParsers.js';
 import { log, getIP } from '../logger.js';
+import { csvRow, parseCsvLine } from '../csv.js';
 import { decryptField } from '../fieldCrypto.js';
 
 const router = Router();
 
-function sanitizeCsv(val) {
-  const s = String(val ?? '');
-  // Neutralizuj wiodące znaki formuł Excela
-  if (s && ['=', '+', '-', '@', '\t', '\r'].includes(s[0])) {
-    return "'" + s;
-  }
-  return s;
-}
 
 // Nowy uczeń dołącza tylko do aktywnych składek — w archiwalnych powstałyby fałszywe zaległości
 function przypiszDoAktywnychSkladek(client, uczenIds) {
@@ -74,7 +68,7 @@ router.post('/', requireKsiegowy, validateBody({
 
 // POST /ucznowie/import-csv
 // CSV: imie;nazwisko  (pierwsza linia może być nagłówkiem)
-router.post('/import-csv', requireKsiegowy, async (req, res) => {
+router.post('/import-csv', requireKsiegowy, jsonImport, async (req, res) => {
   const { csv } = req.body;
   if (typeof csv !== 'string' || !csv.trim()) return res.status(400).json({ error: 'Brak danych CSV' });
 
@@ -87,7 +81,7 @@ router.post('/import-csv', requireKsiegowy, async (req, res) => {
   try {
     await client.query('BEGIN');
     for (let i = 0; i < lines.length; i++) {
-      const cols = lines[i].split(';').map(s => s.trim().replace(/^"|"$/g, ''));
+      const cols = parseCsvLine(lines[i]);
       const [imie, nazwisko] = cols;
 
       // Pomiń nagłówek
@@ -223,7 +217,7 @@ router.post('/:id/anonimizuj', requireKsiegowy, requireStepUp, async (req, res) 
 });
 
 // GET /ucznowie/:id/eksport — RODO art. 15: kopia danych ucznia (JSON)
-router.get('/:id/eksport', requireKsiegowy, async (req, res) => {
+router.get('/:id/eksport', requireKsiegowy, requireStepUp, async (req, res) => {
   try {
     const du = await db.query('SELECT id, imie, nazwisko, aktywny, created_at FROM ucznowie WHERE id=$1', [req.params.id]);
     const uczen = du.rows[0];
@@ -256,14 +250,14 @@ router.get('/:id/eksport', requireKsiegowy, async (req, res) => {
 });
 
 // GET /ucznowie/export-csv
-router.get('/export-csv', requireKsiegowy, async (req, res) => {
+router.get('/export-csv', requireKsiegowy, requireStepUp, async (req, res) => {
   try {
     const result = await db.query('SELECT imie, nazwisko, aktywny FROM ucznowie ORDER BY nazwisko, imie');
     const bom = '\uFEFF';
     const header = 'Imie;Nazwisko;Aktywny\n';
-    const rows = result.rows.map(r =>
-      [sanitizeCsv(r.imie), sanitizeCsv(r.nazwisko), r.aktywny ? 'tak' : 'nie'].join(';')
-    ).join('\n');
+    const rows = result.rows.map(r => csvRow([r.imie, r.nazwisko, r.aktywny ? 'tak' : 'nie'])).join('\n');
+    await log({ uzytkownik_id: req.user.id, ip: getIP(req), akcja: 'eksport_ucznowie', zasob: req.originalUrl,
+      szczegoly: `Wyeksportowano ${result.rows.length} uczniów` });
     res.setHeader('Content-Type', 'text/csv;charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="ucznowie-${new Date().toISOString().split('T')[0]}.csv"`);
     res.send(bom + header + rows);

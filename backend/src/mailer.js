@@ -118,7 +118,7 @@ export async function sendWelcome(email, login, resetUrl, expiryLabel = '15 minu
 }
 
 // ── Alert bezpieczeństwa dla admina
-// typ: login_fail | login_blocked | mfa_fail | reset_hasla | masowy_mailing | restore_backup | hibp_wyciekle | honeypot | podejrzane_zapytania | backup_nieautoryzowany
+// typ: login_fail | login_blocked | mfa_fail | reset_hasla | masowy_mailing | restore_backup | hibp_wyciekle | honeypot | podejrzane_zapytania | backup_nieautoryzowany | backup_blad
 export async function sendAdminAlert(login, ip, blokady, typ = 'login_blocked') {
   const adminEmail = process.env.ADMIN_EMAIL;
   if (!adminEmail) return;
@@ -151,6 +151,7 @@ async function wyslijAlert(adminEmail, login, ip, blokady, typ) {
     honeypot: '🍯 Trafienie w honeypot (skanowanie)!',
     podejrzane_zapytania: '🚫 Automatyczna blokada IP — podejrzane zapytania',
     backup_nieautoryzowany: '🔒 Próba dostępu do backupu bez uprawnień admina',
+    backup_blad: '⚠️ Automatyczny backup się nie powiódł',
   };
 
   const tytul = TYPY_LABELS[typ] || 'Alert bezpieczeństwa';

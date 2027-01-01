@@ -103,6 +103,11 @@ const AKCJE_MAP = {
   'POST /api/backup/restore': 'import_backup',
   'GET /api/backup/skladka/': 'export_skladka_backup',
   'POST /api/backup/skladka/restore': 'import_skladka_backup',
+  'GET /api/backup/auto/': 'pobranie_backup',
+  'POST /api/backup/auto/run': 'backup_reczny',
+  'GET /api/raport/': 'eksport_raport',
+  'GET /api/mailing/skladka/': 'mailing_podglad',
+  'GET /api/mailing/zaleglosci': 'mailing_podglad',
   'POST /api/ucznowie/import-csv': 'import_ucznowie_csv',
   'POST /api/uzytkownicy/import-csv': 'import_uzytkownicy_csv',
 };

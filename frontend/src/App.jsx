@@ -1,20 +1,21 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import Layout from './components/Layout.jsx';
 import Login from './pages/Login.jsx';
 import ResetHasla from './pages/ResetHasla.jsx';
-import Dashboard from './pages/Dashboard.jsx';
-import Skladki from './pages/Skladki.jsx';
-import SkladkaDetail from './pages/SkladkaDetail.jsx';
-import Ucznowie from './pages/Ucznowie.jsx';
-import Uzytkownicy from './pages/Uzytkownicy.jsx';
-import Backup from './pages/Backup.jsx';
-import Ustawienia from './pages/Ustawienia.jsx';
-import Logi from './pages/Logi.jsx';
-import Statystyki from './pages/Statystyki.jsx';
-import Mailing from './pages/Mailing.jsx';
+const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
+const Skladki = lazy(() => import('./pages/Skladki.jsx'));
+const SkladkaDetail = lazy(() => import('./pages/SkladkaDetail.jsx'));
+const Ucznowie = lazy(() => import('./pages/Ucznowie.jsx'));
+const Uzytkownicy = lazy(() => import('./pages/Uzytkownicy.jsx'));
+const Backup = lazy(() => import('./pages/Backup.jsx'));
+const Ustawienia = lazy(() => import('./pages/Ustawienia.jsx'));
+const Logi = lazy(() => import('./pages/Logi.jsx'));
+const Statystyki = lazy(() => import('./pages/Statystyki.jsx'));
+const Mailing = lazy(() => import('./pages/Mailing.jsx'));
 import Zablokowany from './pages/Zablokowany.jsx';
-import Prywatnosc from './pages/Prywatnosc.jsx';
+const Prywatnosc = lazy(() => import('./pages/Prywatnosc.jsx'));
 import { DialogProvider } from './components/Dialog.jsx';
 import StepUpModal from './components/StepUpModal.jsx';
 
@@ -34,6 +35,7 @@ export default function App() {
     <AuthProvider>
       <StepUpModal />
       <BrowserRouter>
+        <Suspense fallback={null}>
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/reset-hasla" element={<ResetHasla />} />
@@ -52,6 +54,7 @@ export default function App() {
             <Route path="ustawienia" element={<Ustawienia />} />
           </Route>
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
     </DialogProvider>
