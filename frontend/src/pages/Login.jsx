@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import { api } from '../api.js';
+import Captcha from '../components/Captcha.jsx';
 
 export default function Login() {
   const [appInfo, setAppInfo] = useState({});
@@ -15,16 +16,29 @@ export default function Login() {
   const [zmianaToken, setZmianaToken] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [captchaWymagana, setCaptchaWymagana] = useState(false);
+  const [captcha, setCaptcha] = useState(null);
+  const [captchaKlucz, setCaptchaKlucz] = useState(0);
 
   const submitLogin = async (e) => {
     e.preventDefault();
-    setError(''); setLoading(true);
+    setError('');
+    if (captchaWymagana && !captcha) { setError('Rozwiąż zadanie CAPTCHA'); return; }
+    setLoading(true);
     try {
       const data = await api.login({
         login: form.login,
         haslo: form.haslo,
         ...(step === 'mfa' ? { mfa_kod: form.mfa_kod } : {}),
+        ...(captchaWymagana && captcha ? captcha : {}),
       });
+      setCaptchaKlucz(k => k + 1); // zadanie CAPTCHA jest jednorazowe — następne logowanie dostaje nowe
+
+      if (data?.captcha_required) {
+        setCaptchaWymagana(true);
+        setError(captcha ? 'Nieprawidłowa odpowiedź CAPTCHA — spróbuj ponownie' : 'Po kilku nieudanych próbach rozwiąż zadanie CAPTCHA');
+        setCaptcha(null); setLoading(false); return;
+      }
 
       if (data?.awaiting_reset) {
         setError('Zmiana hasła możliwa tylko przez link wysłany na email. Sprawdź skrzynkę pocztową.');
@@ -119,6 +133,7 @@ export default function Login() {
                   </Link>
                 </div>
               </div>
+              {captchaWymagana && <Captcha key={captchaKlucz} onChange={setCaptcha} />}
               {error && <div className="bg-rose-50 border border-rose-200 rounded-xl px-4 py-3 text-rose-500 font-body text-sm">{error}</div>}
               <button type="submit" disabled={loading}
                 className="w-full bg-ink text-white font-display font-600 py-3 rounded-xl hover:bg-sage-700 disabled:opacity-50">

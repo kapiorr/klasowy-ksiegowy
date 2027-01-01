@@ -8,34 +8,25 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const stored = localStorage.getItem('user');
-    const token = localStorage.getItem('token');
-    if (stored && token) {
-      try {
-        const payload = JSON.parse(atob(token.split('.')[1]));
-        if (payload.exp * 1000 > Date.now()) {
-          setUser(JSON.parse(stored));
-        } else {
-          localStorage.removeItem('token');
-          localStorage.removeItem('user');
-        }
-      } catch {
-        localStorage.removeItem('token');
-        localStorage.removeItem('user');
-      }
+    // Sesja siedzi w httpOnly cookie; tu trzymamy tylko dane do wyświetlenia.
+    // Wygasłą sesję wykryje pierwsze żądanie do API (401 → przekierowanie do logowania).
+    try {
+      const stored = localStorage.getItem('user');
+      if (stored) setUser(JSON.parse(stored));
+    } catch {
+      localStorage.removeItem('user');
     }
+    localStorage.removeItem('token'); // pozostałość po starszej wersji
     setLoading(false);
   }, []);
 
   const login = (data) => {
-    localStorage.setItem('token', data.token);
     localStorage.setItem('user', JSON.stringify(data.user));
     setUser(data.user);
   };
 
   const logout = () => {
     apiLogout().catch(() => {}); // wyczyść httpOnly cookie na serwerze
-    localStorage.removeItem('token');
     localStorage.removeItem('user');
     setUser(null);
   };

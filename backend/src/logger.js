@@ -42,55 +42,71 @@ export function getIP(req) {
 export async function isBlocked(login, ip) {
   const result = await db.query(
     `SELECT * FROM blokady
-     WHERE ((typ='login' AND wartosc=$1) OR (typ='ip' AND wartosc=$2))
+     WHERE ((typ='login' AND wartosc IN ($1, $3)) OR (typ='ip' AND wartosc=$2))
      AND (zablokowany_do IS NULL OR zablokowany_do > NOW())`,
-    [login, ip]
+    [login, ip, `${login}|${ip}`]
   );
   return result.rows;
 }
 
+// Progi logowania (okno 15 minut):
+//  - od 3 błędów dla loginu lub IP logowanie wymaga CAPTCHA,
+//  - 5 błędów z jednego IP na jeden login blokuje tę parę (login|IP) na godzinę — ofiara logująca się
+//    z innego adresu nie jest blokowana przez atakującego,
+//  - 5 błędów z jednego IP blokuje ten IP,
+//  - 20 błędów na login (z dowolnych adresów, atak rozproszony) blokuje login.
+export const PROG_CAPTCHA = 3;
+const PROG_PARA = 5;
+const PROG_IP = 5;
+const PROG_LOGIN = 20;
+const OKNO_MINUT = 15;
+
+async function liczBledy(login, ip) {
+  const okno = new Date(Date.now() - OKNO_MINUT * 60 * 1000).toISOString();
+  const [loginFails, ipFails, paraFails] = await Promise.all([
+    db.query(`SELECT COUNT(*) FROM logi WHERE akcja='login_fail' AND login_proba=$1 AND created_at > $2`, [login, okno]),
+    db.query(`SELECT COUNT(*) FROM logi WHERE akcja='login_fail' AND ip=$1 AND created_at > $2`, [ip, okno]),
+    db.query(`SELECT COUNT(*) FROM logi WHERE akcja='login_fail' AND login_proba=$1 AND ip=$2 AND created_at > $3`, [login, ip, okno]),
+  ]);
+  return {
+    loginCount: parseInt(loginFails.rows[0].count),
+    ipCount: parseInt(ipFails.rows[0].count),
+    paraCount: parseInt(paraFails.rows[0].count),
+  };
+}
+
+// Czy to logowanie musi zawierać poprawną CAPTCHA (po kilku niepowodzeniach dla loginu lub IP)
+export async function wymagaCaptchy(login, ip) {
+  const { loginCount, ipCount } = await liczBledy(login, ip);
+  return loginCount >= PROG_CAPTCHA || ipCount >= PROG_CAPTCHA;
+}
+
+async function zablokuj(typ, wartosc, powod) {
+  await db.query(
+    `INSERT INTO blokady (typ, wartosc, powod, zablokowany_do)
+     VALUES ($1, $2, $3, NOW() + INTERVAL '1 hour')
+     ON CONFLICT (typ, wartosc) DO UPDATE SET powod=EXCLUDED.powod, zablokowany_do=EXCLUDED.zablokowany_do`,
+    [typ, wartosc, powod]
+  );
+}
+
 // Sprawdź liczbę nieudanych prób i ewentualnie zablokuj
 export async function checkFailedLogins(login, ip) {
-  const okno = new Date(Date.now() - 15 * 60 * 1000).toISOString(); // ostatnie 15 minut
-
-  const [loginFails, ipFails] = await Promise.all([
-    db.query(
-      `SELECT COUNT(*) FROM logi
-       WHERE akcja='login_fail' AND login_proba=$1 AND created_at > $2`,
-      [login, okno]
-    ),
-    db.query(
-      `SELECT COUNT(*) FROM logi
-       WHERE akcja='login_fail' AND ip=$1 AND created_at > $2`,
-      [ip, okno]
-    ),
-  ]);
-
-  const loginCount = parseInt(loginFails.rows[0].count);
-  const ipCount = parseInt(ipFails.rows[0].count);
-
+  const { loginCount, ipCount, paraCount } = await liczBledy(login, ip);
   const blokady = [];
 
-  if (loginCount >= 5) {
-    await db.query(
-      `INSERT INTO blokady (typ, wartosc, powod, zablokowany_do)
-       VALUES ('login', $1, $2, NOW() + INTERVAL '1 hour')
-       ON CONFLICT (typ, wartosc) DO UPDATE SET powod=EXCLUDED.powod, zablokowany_do=EXCLUDED.zablokowany_do`,
-      [login, `${loginCount} nieudanych prob logowania w ciagu 15 minut`]
-    );
+  if (paraCount >= PROG_PARA) {
+    await zablokuj('login', `${login}|${ip}`, `${paraCount} nieudanych prob logowania na to konto z tego IP w ciagu ${OKNO_MINUT} minut`);
+    blokady.push({ typ: 'login', wartosc: `${login}|${ip}`, count: paraCount });
+  }
+  if (loginCount >= PROG_LOGIN) {
+    await zablokuj('login', login, `${loginCount} nieudanych prob logowania na to konto (z wielu adresow) w ciagu ${OKNO_MINUT} minut`);
     blokady.push({ typ: 'login', wartosc: login, count: loginCount });
   }
-
-  if (ipCount >= 5) {
-    await db.query(
-      `INSERT INTO blokady (typ, wartosc, powod, zablokowany_do)
-       VALUES ('ip', $1, $2, NOW() + INTERVAL '1 hour')
-       ON CONFLICT (typ, wartosc) DO UPDATE SET powod=EXCLUDED.powod, zablokowany_do=EXCLUDED.zablokowany_do`,
-      [ip, `${ipCount} nieudanych prob logowania z tego IP w ciagu 15 minut`]
-    );
+  if (ipCount >= PROG_IP) {
+    await zablokuj('ip', ip, `${ipCount} nieudanych prob logowania z tego IP w ciagu ${OKNO_MINUT} minut`);
     blokady.push({ typ: 'ip', wartosc: ip, count: ipCount });
   }
-
   return blokady;
 }
 

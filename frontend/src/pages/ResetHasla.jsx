@@ -1,11 +1,17 @@
 import { useState } from 'react';
-import { useSearchParams, Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { api } from '../api.js';
 import Captcha from '../components/Captcha.jsx';
 
 export default function ResetHasla() {
-  const [params] = useSearchParams();
-  const token = params.get('token');
+  // Token jest we fragmencie URL (#token=...) — nie trafia do logów serwera ani nagłówka Referer.
+  // Starsze maile miały ?token=..., więc to też akceptujemy; w obu przypadkach czyścimy pasek adresu.
+  const [token] = useState(() => {
+    const z = new URLSearchParams(window.location.hash.replace(/^#/, '')).get('token')
+      || new URLSearchParams(window.location.search).get('token');
+    if (z) window.history.replaceState(null, '', window.location.pathname);
+    return z;
+  });
   const navigate = useNavigate();
   const [email, setEmail] = useState('');
   const [haslo, setHaslo] = useState('');

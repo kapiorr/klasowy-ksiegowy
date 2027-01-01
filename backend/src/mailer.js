@@ -77,7 +77,7 @@ function PLN(n) {
 
 // ── Reset hasła (zapomniałem hasła)
 export async function sendResetEmail(email, token) {
-  const url = `${process.env.APP_URL}/reset-hasla?token=${token}`;
+  const url = `${process.env.APP_URL}/reset-hasla#token=${token}`;
   const body = `
     <p>Otrzymaliśmy prośbę o reset hasła do Twojego konta.</p>
     <p>Kliknij przycisk poniżej aby ustawić nowe hasło. Link jest ważny przez <strong>1 godzine</strong>.</p>

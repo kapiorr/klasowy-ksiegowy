@@ -25,8 +25,7 @@ function ZalacznikItem({ wyplataId, z }) {
   const pobierz = () => {
     if (urlRef.current) return Promise.resolve(urlRef.current);
     if (wTrakcie.current) return wTrakcie.current;
-    const token = localStorage.getItem('token');
-    wTrakcie.current = fetch(`/api/wyplaty/${wyplataId}/zalacznik/${z.id}`, { credentials: 'include', headers: { Authorization: `Bearer ${token}` } })
+    wTrakcie.current = fetch(`/api/wyplaty/${wyplataId}/zalacznik/${z.id}`, { credentials: 'include' })
       .then(r => { if (!r.ok) throw new Error('Błąd pobierania'); return r.blob(); })
       .then(b => { const u = URL.createObjectURL(b); urlRef.current = u; setUrl(u); return u; })
       .catch(err => { setBlad(true); throw err; })

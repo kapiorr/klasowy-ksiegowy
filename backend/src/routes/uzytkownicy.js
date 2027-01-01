@@ -469,7 +469,7 @@ router.post('/:id/wyslij-zaproszenie', requireAdmin, requireStepUp, async (req, 
       [req.params.id, tokenHash, wygasaO]
     );
 
-    const resetUrl = `${process.env.APP_URL}/reset-hasla?token=${token}`;
+    const resetUrl = `${process.env.APP_URL}/reset-hasla#token=${token}`;
     const expiryLabel = minuty >= 10080 ? '7 dni' : minuty >= 7200 ? '5 dni' : minuty >= 2880 ? '2 dni'
       : minuty >= 1440 ? '1 dzien' : minuty >= 360 ? '6 godzin' : minuty >= 120 ? '2 godziny'
       : minuty >= 60 ? '1 godzine' : `${minuty} minut`;
