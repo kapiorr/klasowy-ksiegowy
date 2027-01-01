@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import crypto from 'crypto';
-import { log, getIP, isBlocked, checkFailedLogins } from '../logger.js';
+import { log, getIP, isBlocked, checkFailedLogins, wymagaCaptchy } from '../logger.js';
 import { sendAdminAlert } from '../mailer.js';
 import jwt from 'jsonwebtoken';
 import { generateSecret, generateURI } from 'otplib';
@@ -25,6 +25,10 @@ function isMobile(req) {
   return /android|iphone|ipad|ipod|mobile|phone/.test(ua);
 }
 
+// Ciasteczka sesji są 'secure' tylko gdy aplikacja stoi pod https (APP_URL); przy http (np. test w LAN)
+// przeglądarka inaczej w ogóle nie zapisałaby sesji.
+const CIASTKO_SECURE = (process.env.APP_URL || '').startsWith('https://');
+
 function jwtExpiry(req) {
   // Mobile: 30 dni — nie wylogowuje użytkowników na telefonie
   // Desktop: 1 godzina
@@ -40,7 +44,7 @@ function wystawSesje(req, res, user, mfaSetupRequired = false) {
   );
   res.cookie('token', token, {
     httpOnly: true,      // niedostępny przez JavaScript
-    secure: true,        // tylko HTTPS
+    secure: CIASTKO_SECURE, // tylko HTTPS (gdy APP_URL zaczyna się od https://)
     sameSite: 'strict',  // CSRF protection
     maxAge: expiry === '30d' ? 30 * 24 * 60 * 60 * 1000 : 60 * 60 * 1000,
     path: '/',
@@ -128,7 +132,7 @@ router.post('/potwierdz', requireAuth, (req, res) => poKolei(req.user.login, asy
 
     const token = jwt.sign({ id: user.id, purpose: 'step-up' }, process.env.JWT_SECRET, { expiresIn: `${STEP_UP_MINUTES}m` });
     res.cookie('step_up', token, {
-      httpOnly: true, secure: true, sameSite: 'strict',
+      httpOnly: true, secure: CIASTKO_SECURE, sameSite: 'strict',
       maxAge: STEP_UP_MINUTES * 60 * 1000, path: '/api',
     });
     await log({ uzytkownik_id: user.id, login_proba: user.login, ip, akcja: 'step_up_ok', sukces: true,
@@ -167,6 +171,15 @@ async function zaloguj(req, res, { userId, klucz, login, haslo, mfa_kod }) {
     if (blokady.length > 0) {
       await log({ login_proba: klucz, ip, akcja: 'login_blocked', sukces: false, szczegoly: 'Zablokowany' });
       return res.status(429).json({ error: 'Konto lub adres IP jest zablokowany. Spróbuj ponownie za godzinę.' });
+    }
+
+    // Po kilku nieudanych próbach (dla loginu lub IP) logowanie wymaga CAPTCHA.
+    // Błędna CAPTCHA nie jest liczona jako nieudane logowanie.
+    if (await wymagaCaptchy(klucz, ip)) {
+      const { captcha_token, captcha_answer } = req.body || {};
+      if (!verifyCaptcha(captcha_token, captcha_answer)) {
+        return res.status(428).json({ captcha_required: true, error: 'Rozwiąż zadanie CAPTCHA, aby kontynuować' });
+      }
     }
 
     // Świeży odczyt — w kolejce poprzednie żądanie mogło zużyć kod zapasowy
@@ -592,8 +605,8 @@ router.post('/logout', async (req, res) => {
       }
     } catch { /* token nieważny lub wygasły — nie ma czego unieważniać */ }
   }
-  res.clearCookie('step_up', { httpOnly: true, secure: true, sameSite: 'strict', path: '/api' });
-  res.clearCookie('token', { httpOnly: true, secure: true, sameSite: 'strict', path: '/' });
+  res.clearCookie('step_up', { httpOnly: true, secure: CIASTKO_SECURE, sameSite: 'strict', path: '/api' });
+  res.clearCookie('token', { httpOnly: true, secure: CIASTKO_SECURE, sameSite: 'strict', path: '/' });
   res.json({ ok: true });
 });
 

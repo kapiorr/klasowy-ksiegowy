@@ -10,6 +10,7 @@ import { migrujDaneKontaktowe } from '../src/index.js';
 import { runBackup } from '../src/scheduler.js';
 import { dozwolonyEndpoint } from '../src/pushSender.js';
 import { adminowieDoPowiadomienia } from '../src/routes/powiadomienia.js';
+import { odpowiedzDlaTestu } from '../src/captcha.js';
 
 const HASLO = 'Test-Haslo-123!';
 const SEKRET = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
@@ -42,6 +43,13 @@ async function konto(login, rola, uczenId = null) {
 }
 const zaloguj = (login, haslo = HASLO, reszta = {}, ip) => api('POST', '/auth/login', { body: { login, haslo, ...reszta }, ip });
 const pdf = Buffer.from('%PDF-1.4').toString('base64');
+// Rozwiązane zadanie CAPTCHA (odpowiedź bierzemy z pamięci serwera — ten sam proces)
+async function captcha() {
+  const r = await fetch('http://127.0.0.1:3999/api/captcha/image');
+  const t = r.headers.get('x-captcha-token');
+  await r.arrayBuffer();
+  return { captcha_token: t, captcha_answer: String(odpowiedzDlaTestu(t)) };
+}
 
 before(async () => {
   hash = await hashHaslo(HASLO);
@@ -142,29 +150,51 @@ test('wymuszone MFA blokuje API do czasu konfiguracji', async () => {
 });
 
 // ── Logowanie ────────────────────────────────────────────────────────────────
-test('blokada loginu wygasa', async () => {
+test('blokada pary login|IP wygasa; po 3 błędach wymagana CAPTCHA, a ofiara z innego IP nie jest blokowana', async () => {
   await konto('ofiara', 'ksiegowy');
-  for (let i = 0; i < 5; i++) assert.equal((await zaloguj('ofiara', 'zle')).status, 401);
-  assert.equal((await zaloguj('ofiara')).status, 429);
-  await sql(`UPDATE blokady SET zablokowany_do = NOW() - INTERVAL '1 minute' WHERE wartosc='ofiara'`);
+  const ip = noweIp();
+  for (let i = 0; i < 3; i++) assert.equal((await zaloguj('ofiara', 'zle', {}, ip)).status, 401);
+  const bez = await zaloguj('ofiara', 'zle', {}, ip);
+  assert.equal(bez.status, 428);
+  assert.equal(bez.json.captcha_required, true);
+  // błędna CAPTCHA nie liczy się jako nieudane logowanie
+  assert.equal((await zaloguj('ofiara', HASLO, { captcha_token: 'x', captcha_answer: '1' }, ip)).status, 428);
+  for (let i = 0; i < 2; i++) assert.equal((await zaloguj('ofiara', 'zle', await captcha(), ip)).status, 401);
+  // 5 błędów: blokada pary login|IP i samego IP (middleware blokad odpowiada 403 jeszcze przed logowaniem)
+  assert.equal((await zaloguj('ofiara', HASLO, await captcha(), ip)).status, 403);
+  assert.equal((await sql(`SELECT 1 FROM blokady WHERE typ='login' AND wartosc=$1`, [`ofiara|${ip}`])).length, 1);
+  // właściciel konta z innego adresu: tylko CAPTCHA, bez blokady
+  assert.equal((await zaloguj('ofiara', HASLO, await captcha())).status, 200);
+  await sql(`DELETE FROM blokady WHERE wartosc LIKE 'ofiara|%' OR wartosc=$1`, [ip]);
   await sql(`DELETE FROM logi WHERE login_proba='ofiara'`);
-  assert.equal((await zaloguj('ofiara')).status, 200);
+  assert.equal((await zaloguj('ofiara', HASLO, {}, ip)).status, 200);
+});
+
+test('rozproszony atak (20 błędów z różnych IP) blokuje login', async () => {
+  await konto('rozproszony', 'ksiegowy');
+  await sql(`INSERT INTO logi (akcja, login_proba, ip, sukces) SELECT 'login_fail', 'rozproszony', '9.9.' || g || '.1', false FROM generate_series(1, 19) g`);
+  assert.equal((await zaloguj('rozproszony', 'zle', await captcha())).status, 401);
+  assert.equal((await zaloguj('rozproszony', HASLO, await captcha())).status, 429);
 });
 
 test('pisownia emaila nie omija licznika, równoległość też nie', async () => {
   await konto('celina', 'ksiegowy');
+  const ip = noweIp();
   const maile = ['celina@x.pl', 'Celina@x.pl', 'cElina@x.pl', 'ceLina@x.pl', 'CELINA@x.pl', 'celinA@x.pl', 'celina'];
-  const statusy = (await Promise.all(maile.map(m => zaloguj(m, 'zle')))).map(r => r.status);
-  assert.equal(statusy.filter(s => s === 401).length, 5);
-  assert.equal(statusy.filter(s => s === 429).length, 2);
+  const statusy = (await Promise.all(maile.map(m => zaloguj(m, 'zle', {}, ip)))).map(r => r.status);
+  assert.equal(statusy.filter(s => s === 401).length, 3);
+  assert.equal(statusy.filter(s => s === 428).length, 4);
 });
 
 test('kod MFA jako liczba liczy się jak błędna próba', async () => {
   const u = await konto('zmfa', 'ksiegowy');
   await sql('UPDATE uzytkownicy SET mfa_enabled=TRUE, mfa_secret=$1, mfa_backup_codes=$2 WHERE id=$3',
     [encryptMfaSecret(SEKRET), [await hashBackupCode('AABBCCDD')], u.id]);
-  for (let i = 0; i < 5; i++) assert.equal((await zaloguj('zmfa', HASLO, { mfa_kod: 111111 })).status, 401);
-  assert.equal((await zaloguj('zmfa', HASLO, { mfa_kod: 111111 })).status, 429);
+  const ip = noweIp();
+  for (let i = 0; i < 3; i++) assert.equal((await zaloguj('zmfa', HASLO, { mfa_kod: 111111 }, ip)).status, 401);
+  for (let i = 0; i < 2; i++) assert.equal((await zaloguj('zmfa', HASLO, { mfa_kod: 111111, ...await captcha() }, ip)).status, 401);
+  assert.equal((await zaloguj('zmfa', HASLO, { mfa_kod: 111111, ...await captcha() }, ip)).status, 403);
+  assert.equal((await sql(`SELECT 1 FROM blokady WHERE typ='login' AND wartosc=$1`, [`zmfa|${ip}`])).length, 1);
 });
 
 test('kod zapasowy działa dokładnie raz, także równolegle', async () => {

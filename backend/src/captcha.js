@@ -55,6 +55,9 @@ export async function captchaImage(req, res) {
 }
 
 // Weryfikacja: token z obrazka + odpowiedź użytkownika
+// Tylko dla testów: odpowiedź do wygenerowanego zadania
+export const odpowiedzDlaTestu = (token) => zadania.get(token)?.answer;
+
 export function verifyCaptcha(token, input) {
   const z = zadania.get(token);
   if (!z || !input) return false;

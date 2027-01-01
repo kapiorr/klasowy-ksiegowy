@@ -176,11 +176,10 @@ export default function Logi() {
   useEffect(() => { load(); }, [page, filtry]);
 
   const handleExport = async () => {
-    const token = localStorage.getItem('token');
     const params = new URLSearchParams({ od: filtry.od, do: filtry.do });
     try {
       // Eksport logów wymaga ponownego potwierdzenia tożsamości (step-up)
-      const r = await fetchWithStepUp(`/api/logi/export?${params}`, { headers: { Authorization: `Bearer ${token}` } });
+      const r = await fetchWithStepUp(`/api/logi/export?${params}`, {});
       if (!r.ok) return;
       const blob = await r.blob();
       const u = URL.createObjectURL(blob);

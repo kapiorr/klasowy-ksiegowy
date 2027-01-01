@@ -45,7 +45,7 @@ const MFA_KEY = () => {
 
 export function encryptMfaSecret(plaintext) {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', MFA_KEY(), iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', MFA_KEY(), iv, { authTagLength: 16 });
   const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString('hex')}:${tag.toString('hex')}:${enc.toString('hex')}`;
@@ -56,7 +56,7 @@ export function decryptMfaSecret(stored) {
   const iv = Buffer.from(ivHex, 'hex');
   const tag = Buffer.from(tagHex, 'hex');
   const enc = Buffer.from(encHex, 'hex');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', MFA_KEY(), iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', MFA_KEY(), iv, { authTagLength: 16 });
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
 }
@@ -74,7 +74,7 @@ export function encryptBackup(jsonString) {
   const key = BACKUP_KEY();
   if (!key) return null; // brak klucza — nie szyfruj
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   const enc = Buffer.concat([cipher.update(jsonString, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return {
@@ -92,7 +92,7 @@ export function decryptBackup(payload) {
   const iv = Buffer.from(payload.iv, 'hex');
   const tag = Buffer.from(payload.authTag, 'hex');
   const enc = Buffer.from(payload.dane, 'base64');
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
 }

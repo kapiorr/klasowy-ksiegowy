@@ -27,18 +27,17 @@ export default function StepUpModal() {
     e.preventDefault();
     setBusy(true); setErr('');
     try {
-      const token = localStorage.getItem('token');
       const res = await fetch('/api/auth/potwierdz', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ haslo, ...(mfa ? { mfa_kod: kod } : {}) }),
       });
       const body = await res.json().catch(() => ({}));
       if (res.status === 200 && body.mfa_required) { setMfa(true); return; }
       if (res.ok && body.ok) { finish(true); return; }
       if (body.blocked) { window.location.href = '/zablokowany'; return; }
-      if (res.status === 401) { localStorage.removeItem('token'); localStorage.removeItem('user'); window.location.href = '/login'; return; }
+      if (res.status === 401) { localStorage.removeItem('user'); window.location.href = '/login'; return; }
       setErr(body.error || 'Nie udało się potwierdzić');
       if (body.mfa_required) setMfa(true);
     } catch {
